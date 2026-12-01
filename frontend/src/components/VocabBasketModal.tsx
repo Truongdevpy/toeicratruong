@@ -6,11 +6,13 @@ import {
   Volume2,
   Trash2,
   Layers,
-  BookOpen,
+
   Crown
 } from 'lucide-react';
 import { practiceProgressStore, SavedVocabItem } from '../services/practiceProgressStore';
 import { useAuth } from '../context/AuthContext';
+import { notifyStudyAudioPlay } from '../utils/studyAudioSignal';
+import { EmptyState } from './common/EmptyState';
 
 interface VocabBasketModalProps {
   isOpen: boolean;
@@ -33,6 +35,9 @@ export const VocabBasketModal: React.FC<VocabBasketModalProps> = ({
     () => practiceProgressStore.getSavedVocabs()
   );
   const [search, setSearch] = useState('');
+  const [partFilter, setPartFilter] = useState<string>('all');
+  const [_levelFilter, _setLevelFilter] = useState<string>('all');
+  const [showClearConfirm, setShowClearConfirm] = useState(false);
 
   if (!isOpen) return null;
 
@@ -43,7 +48,8 @@ export const VocabBasketModal: React.FC<VocabBasketModalProps> = ({
         const utter = new SpeechSynthesisUtterance(text);
         utter.lang = 'en-US';
         utter.rate = 0.9;
-        window.speechSynthesis.speak(utter);
+        notifyStudyAudioPlay('vocab-basket-tts');
+      window.speechSynthesis.speak(utter);
       }
     } catch {}
   };
@@ -52,20 +58,31 @@ export const VocabBasketModal: React.FC<VocabBasketModalProps> = ({
     practiceProgressStore.removeSavedVocab(word);
   };
 
-  const filtered = items.filter(
-    (item) =>
+  const handleClearAll = () => {
+    practiceProgressStore.clearAllSavedVocabs();
+    setShowClearConfirm(false);
+  };
+
+  const filtered = items.filter((item) => {
+    const matchesSearch =
       item.word.toLowerCase().includes(search.toLowerCase()) ||
       item.meaning.toLowerCase().includes(search.toLowerCase()) ||
-      (item.context && item.context.toLowerCase().includes(search.toLowerCase()))
-  );
+      (item.context && item.context.toLowerCase().includes(search.toLowerCase()));
+    if (!matchesSearch) return false;
+    if (partFilter !== 'all') {
+      const itemPart = String(item.part || '').replace(/[^0-9]/g, '');
+      return itemPart === partFilter;
+    }
+    return true;
+  });
 
   return (
     <div className="fixed inset-0 z-[70] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 animate-in fade-in duration-200 font-sans">
-      <div className="bg-white rounded-3xl max-w-xl w-full shadow-2xl border border-slate-200 flex flex-col max-h-[85vh] overflow-hidden">
+      <div className="bg-white rounded-xl max-w-xl w-full shadow-2xl border border-slate-200 flex flex-col max-h-[85vh] overflow-hidden">
         {/* Header */}
         <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-gradient-to-r from-amber-50/70 to-orange-50/70">
           <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-2xl bg-amber-500 text-white flex items-center justify-center shadow-xs">
+            <div className="w-9 h-9 rounded-lg bg-amber-500 text-white flex items-center justify-center shadow-xs">
               <ShoppingBag className="w-5 h-5" />
             </div>
             <div>
@@ -74,11 +91,11 @@ export const VocabBasketModal: React.FC<VocabBasketModalProps> = ({
                   Giỏ từ vựng đã lưu
                 </h3>
                 {isVip ? (
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-100 text-amber-900 border border-amber-300 flex items-center gap-1">
+                  <span className="px-2 py-0.5 rounded-md text-[10px] font-black bg-amber-100 text-amber-900 border border-amber-300 flex items-center gap-1">
                     <Crown className="w-3 h-3 text-amber-500 fill-amber-500" /> Không giới hạn
                   </span>
                 ) : (
-                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                  <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
                     items.length >= 30
                       ? 'bg-rose-100 text-rose-700 border border-rose-200'
                       : 'bg-blue-100 text-blue-700'
@@ -132,31 +149,115 @@ export const VocabBasketModal: React.FC<VocabBasketModalProps> = ({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Tìm kiếm từ tiếng Anh hoặc nghĩa tiếng Việt..."
-              className="w-full pl-10 pr-4 py-2.5 min-h-[44px] rounded-xl bg-white border border-slate-200 text-xs text-slate-800 placeholder:text-slate-400 focus:outline-hidden focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500"
+              className="w-full pl-10 pr-4 py-2.5 min-h-[44px] rounded-lg bg-white border border-slate-200 text-xs text-slate-800 placeholder:text-slate-400 focus:outline-hidden focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500"
             />
           </div>
         </div>
 
+        {/* Part Filter Pills & Action */}
+        <div className="px-4 py-2 border-b border-slate-100 flex items-center justify-between gap-2 shrink-0 bg-white">
+          <div className="flex items-center gap-1.5 overflow-x-auto text-xs no-scrollbar flex-1">
+            {[
+              { id: 'all', label: 'Tất cả' },
+              { id: '1', label: 'Part 1' },
+              { id: '2', label: 'Part 2' },
+              { id: '3', label: 'Part 3' },
+              { id: '4', label: 'Part 4' },
+              { id: '5', label: 'Part 5' },
+              { id: '6', label: 'Part 6' },
+              { id: '7', label: 'Part 7' },
+            ].map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => setPartFilter(p.id)}
+                className={`px-2.5 py-1 rounded-lg font-semibold whitespace-nowrap transition-all cursor-pointer ${
+                  partFilter === p.id
+                    ? 'bg-amber-500 text-white shadow-2xs'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+
+          {items.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowClearConfirm(true)}
+              className="px-2.5 py-1 rounded-lg text-xs font-semibold text-rose-600 hover:bg-rose-50 border border-transparent hover:border-rose-200 transition-all flex items-center gap-1 cursor-pointer shrink-0"
+              title="Xóa toàn bộ từ vựng trong giỏ"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Xóa tất cả</span>
+            </button>
+          )}
+        </div>
+
+        {/* Clear All Confirmation Modal Overlay */}
+        {showClearConfirm && (
+          <div className="p-4 bg-rose-50 border-b border-rose-200 flex items-center justify-between gap-3 text-xs text-rose-900 animate-in fade-in duration-150">
+            <div className="space-y-0.5">
+              <span className="font-bold block">Bạn có chắc chắn muốn xóa toàn bộ {items.length} từ vựng?</span>
+              <span className="text-[11px] text-rose-700">Hành động này không thể hoàn tác sau khi xác nhận.</span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleClearAll}
+                className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold transition-colors cursor-pointer shadow-2xs"
+              >
+                Xác nhận xóa hết
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowClearConfirm(false)}
+                className="px-3 py-1.5 rounded-lg bg-white border border-rose-300 text-rose-800 hover:bg-rose-100/60 font-semibold transition-colors cursor-pointer"
+              >
+                Hủy
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Word List */}
         <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
           {filtered.length === 0 ? (
-            <div className="text-center py-12 space-y-2">
-              <BookOpen className="w-10 h-10 text-slate-300 mx-auto" />
-              <p className="text-xs text-slate-500 font-medium">
-                {search ? 'Không tìm thấy từ vựng phù hợp' : 'Giỏ từ đang trống. Hãy bấm "+ Lưu từ" khi làm bài để thêm vào đây!'}
-              </p>
-            </div>
+            <EmptyState
+              testId={search ? 'vocab-basket-search-empty' : 'vocab-basket-empty'}
+              icon={search ? 'search' : 'vocab'}
+              compact
+              title={search ? 'Không tìm thấy từ vựng phù hợp' : 'Giỏ từ vựng đang trống'}
+              description={
+                search
+                  ? `Không có từ vựng nào khớp với "${search}". Hãy thử từ khóa khác.`
+                  : 'Giỏ từ đang trống. Hãy bấm "+ Lưu từ" khi làm bài để thêm vào đây!'
+              }
+              actionLabel={search ? 'Xóa tìm kiếm' : undefined}
+              onAction={search ? () => setSearch('') : undefined}
+            />
           ) : (
             filtered.map((item, idx) => (
               <div
                 key={idx}
-                className="p-3.5 rounded-2xl bg-slate-50/80 hover:bg-slate-50 border border-slate-200/80 hover:border-amber-300 transition-all flex items-start justify-between gap-3 group"
+                className="p-3.5 rounded-lg bg-slate-50/80 hover:bg-slate-50 border border-slate-200/80 hover:border-amber-300 transition-all flex items-start justify-between gap-3 group"
               >
                 <div className="space-y-1 min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <span className="font-extrabold text-sm text-slate-900">
                       {item.word}
                     </span>
+                    {item.part && (
+                      <span className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200/80 text-[10px] font-bold">
+                        Part {String(item.part).replace(/[^0-9]/g, '') || item.part}
+                      </span>
+                    )}
+                    {item.level && (
+                      <span className="px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[10px] font-medium">
+                        {item.level}
+                      </span>
+                    )}
                     <button
                       type="button"
                       onClick={() => handleSpeak(item.word)}
@@ -200,9 +301,9 @@ export const VocabBasketModal: React.FC<VocabBasketModalProps> = ({
                 type="button"
                 onClick={() => {
                   onClose();
-                  onNavigate('/practice/flashcards');
+                  onNavigate('/practice/flashcards?part=saved');
                 }}
-                className="px-5 py-2.5 min-h-[44px] rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+                className="px-3.5 sm:px-5 py-2.5 min-h-[44px] rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
               >
                 <Layers className="w-3.5 h-3.5" />
                 <span>Luyện Flashcards</span>
@@ -211,7 +312,7 @@ export const VocabBasketModal: React.FC<VocabBasketModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="px-5 py-2.5 min-h-[44px] rounded-xl border border-slate-200 text-slate-700 text-xs font-semibold hover:bg-slate-50 transition-colors cursor-pointer flex items-center justify-center"
+              className="px-3.5 sm:px-5 py-2.5 min-h-[44px] rounded-lg border border-slate-200 text-slate-700 text-xs font-semibold hover:bg-slate-50 transition-colors cursor-pointer flex items-center justify-center"
             >
               Đóng
             </button>

@@ -6,6 +6,18 @@ from typing import Optional
 VN_TZ_OFFSET = timedelta(hours=7)
 VN_TIMEZONE = timezone(VN_TZ_OFFSET)
 
+def utc_now() -> datetime:
+    """Returns current UTC datetime as naive UTC (compatible with SQLite/SQLAlchemy naive DateTime columns) without using deprecated datetime.utcnow()."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+def to_naive_utc(dt: Optional[datetime]) -> Optional[datetime]:
+    """Normalizes an aware or naive datetime to naive UTC for safe comparison with utc_now()."""
+    if dt is None:
+        return None
+    if getattr(dt, "tzinfo", None) is not None:
+        return dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt
+
 def to_vn_datetime(dt: Optional[datetime]) -> Optional[datetime]:
     """
     Converts a datetime (assumed naive UTC if no tzinfo) to Vietnam timezone (UTC+7).
@@ -62,7 +74,7 @@ def format_relative_time_vn(dt: Optional[datetime]) -> str:
     """
     if dt is None:
         return "Vừa xong"
-    now = datetime.utcnow()
+    now = utc_now()
     raw_dt = dt.replace(tzinfo=None) if dt.tzinfo else dt
     diff = now - raw_dt
     total_sec = diff.total_seconds()

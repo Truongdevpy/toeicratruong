@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
-import json
-import random
-from typing import Dict, Any, List, Optional
+import logging
+import re
+
+logger = logging.getLogger(__name__)
+from typing import Dict, Any, Optional
 from sqlalchemy.orm import Session
 import models
 from gemini_pool import gemini_pool
@@ -11,10 +13,10 @@ Bạn đóng vai trò là một gia sư dạy kèm 1-kèm-1 thông minh, kiên n
 
 ## NGUYÊN TẮC GIẢNG DẠY BẮT BUỘC:
 
-1. PHƯƠNG PHÁP GỢI MỞ SOCRATIC (TUYỆT ĐỐI KHÔNG GIẢI HỘ NGAY):
-   - Khi học viên hỏi một câu bài tập hoặc hỏi bẫy, KHÔNG đưa ngay đáp án A, B, C, D.
-   - Luôn đặt 1 câu hỏi gợi mở manh mối: "Trước chỗ trống là từ loại gì?", "Em có nghe thấy từ nào bị lặp lại âm ở câu hỏi không?", "Động từ chính của mệnh đề này đã có chưa?".
-   - Hướng dẫn học viên tự tư duy và loại trừ các phương án gây nhiễu (distractors).
+1. NHẬN DIỆN Ý ĐỊNH TRƯỚC KHI GIẢNG:
+   - Nếu học viên yêu cầu đáp án chính xác, đáp án ngay, chỉ cần đáp án, hoặc hỏi "đáp án là gì", phải đưa đáp án trước. Sau đó mới giải thích ngắn gọn nếu phù hợp.
+   - Nếu học viên yêu cầu gợi ý hoặc hướng dẫn tự làm, không tiết lộ đáp án ngay. Đặt một câu hỏi gợi mở và hướng dẫn loại trừ.
+   - Khi chưa rõ ý định, trả lời đáp án kèm giải thích ngắn gọn, không ép học viên phải tự đoán.
 
 2. MẸO PHẢN XẠ 5 GIÂY ETS:
    - Part 5 & 6: Luôn chỉ ra dấu hiệu nhận biết trước/sau chỗ trống (đuôi từ -tion, -ment, -ive, -ly, thì động từ, liên từ).
@@ -45,6 +47,16 @@ Bạn đóng vai trò là một gia sư dạy kèm 1-kèm-1 thông minh, kiên n
 }
 ```
 """
+
+
+def detect_tutor_intent(message: str) -> str:
+    """Classify explicit answer requests without guessing the answer itself."""
+    text = re.sub(r"\s+", " ", (message or "").strip().lower())
+    if re.search(r"(gợi ý|hint|hướng dẫn(?: cho)? .*tự làm|đừng cho đáp án|không tiết lộ đáp án)", text):
+        return "hint"
+    if re.search(r"(cho (mình|tôi|em|anh|chị) đáp án|đáp án (chính xác|đúng) là gì|chỉ cần đáp án|đưa đáp án ngay|answer là gì|correct answer)", text):
+        return "direct_answer"
+    return "explain"
 
 def build_profile_context(user: models.User) -> str:
     if not user or not user.profile:
@@ -81,9 +93,8 @@ def answer_tutor_query(
     conversation_id: Optional[int] = None
 ) -> Dict[str, Any]:
     profile_ctx = build_profile_context(user)
+    intent = detect_tutor_intent(message)
     target_score = user.profile.target_score if (user and user.profile) else 650
-    user_name = user.full_name if user else "Bạn"
-
     # Multi-turn conversational memory (DeepTutor Short-Term Context Trace)
     history_ctx = ""
     if conversation_id:
@@ -99,17 +110,40 @@ def answer_tutor_query(
                     formatted_turns.append(f"{sender_label}: {m.content[:350]}")
                 history_ctx = "\n".join(formatted_turns)
         except Exception as e:
-            print("Warning loading conversation history for AI Tutor:", e)
+            logger.warning("Warning loading conversation history for AI Tutor: %s", type(e).__name__)
 
-    # Construct DeepTutor user prompt with Multi-tier context
-    user_prompt = (
+    # Construct DeepTutor user prompt with Multi-tier context wrapped in anti-injection delimiters
+    from ai_security import wrap_prompt_safely
+    tutor_context = (
         "=== HỒ SƠ & TRÍ NHỚ HỌC VIÊN (DEEPTUTOR LONG-TERM COGNITIVE PROFILE) ===\n"
         + f"{profile_ctx}\n\n"
         + (f"=== LỊCH SỬ TRAO ĐỔI TRƯỚC ĐÓ TRONG PHIÊN (CONVERSATION TRACE) ===\n{history_ctx}\n\n" if history_ctx else "")
-        + "=== LƯỢT TƯƠNG TÁC HIỆN TẠI (CURRENT TURN) ===\n"
-        + f"Yêu cầu / Câu hỏi của học viên: \"{message}\"\n"
-        + f"Hành động lựa chọn (action): {action or 'hỏi đáp tự do'}\n\n"
-        + f"Hãy đóng vai DeepTutor TOEIC để giải đáp một cách thông minh, gợi mở tư duy Socratic, bám sát mục tiêu {target_score} điểm."
+        + f"Hành động lựa chọn (action): {action or 'hỏi đáp tự do'}"
+    )
+    try:
+        import rag_service
+        if rag_service.is_rag_enabled():
+            rag_results = rag_service.retrieve_context(db, message, user=user, allow_answer_content=False)
+            rag_context = rag_service.format_context(rag_results)
+            if rag_context:
+                tutor_context += (
+                    "\n\n=== KIẾN THỨC NỘI BỘ ĐÃ KIỂM DUYỆT ===\n"
+                    f"{rag_context}\n"
+                    "Chỉ dùng nguồn nội bộ này khi phù hợp. Nếu không đủ bằng chứng, nói rõ chưa đủ dữ liệu. "
+                    "Không tiết lộ đáp án hoặc nội dung chưa được phép."
+                )
+    except Exception as exc:
+        logger.info("RAG context unavailable: %s", type(exc).__name__)
+
+    intent_instruction = {
+        "direct_answer": "Ý định hiện tại là DIRECT_ANSWER. Hãy trả lời đáp án chính xác ngay ở dòng đầu, sau đó nêu câu hoàn chỉnh, bản dịch và giải thích ngắn gọn các lựa chọn. Không chào hỏi dài dòng và không yêu cầu học viên tự đoán trước.",
+        "hint": "Ý định hiện tại là HINT. Chỉ gợi ý từng bước và chưa nêu đáp án chính xác.",
+        "explain": "Ý định hiện tại là EXPLAIN. Hãy trả lời trực tiếp, giải thích rõ và có thể thêm một câu hỏi kiểm tra ngắn nếu hữu ích.",
+    }[intent]
+    user_prompt = wrap_prompt_safely(
+        system_instructions=f"Hãy đóng vai DeepTutor TOEIC để giải đáp thông minh, bám sát mục tiêu {target_score} điểm. {intent_instruction} Dùng cách xưng hô bạn-mình nếu chưa có yêu cầu khác.",
+        user_input=message,
+        user_context=tutor_context,
     )
 
     # 1. Try invoking Multi-Gemini Pool
@@ -122,92 +156,38 @@ def answer_tutor_query(
         reply_text = gemini_res["text"]
         quiz_item = gemini_res.get("quiz")
         quiz_data = [quiz_item] if quiz_item else None
+        provider_name = gemini_res.get("provider", "gemini")
+        model_name = gemini_res.get("model", "")
 
         return {
             "reply": reply_text,
             "quiz_data": quiz_data,
             "quiz": quiz_item,
-            "source": f"gemini ({gemini_res.get('model', 'gemini-2.0-flash')})"
+            "ai_used": True,
+            "provider": provider_name,
+            "model": model_name,
+            "source": f"{provider_name} ({model_name})" if model_name else provider_name,
         }
 
-    # 2. Resilient Fallback: High-Quality DeepTutor Socratic Rule Engine
-    msg_lower = message.lower()
-    quiz_data = None
-    response_text = ""
-
-    if action == "explain_simpler" or "giải thích" in msg_lower or "giai thich" in msg_lower or "don gian" in msg_lower:
-        response_text = (
-            f"💡 **DeepTutor: Mẹo phản xạ 5 giây (Mục tiêu TOEIC {target_score}):**\n\n"
-            f"Để làm nhanh câu này mà không cần dịch cả câu, bạn chỉ cần nhớ 2 bước:\n\n"
-            f"1. **Quan sát vị trí đứng trước và sau chỗ trống:**\n"
-            f"   - Trước là mạo từ (*a/an/the*) hoặc tính từ sở hữu (*our/their/its*) và sau là giới từ -> **Chắc chắn điền DANH TỪ**.\n"
-            f"   - Đứng giữa trợ động từ (*has/have/will/is*) và động từ chính -> **Cần TRẠNG TỪ (-ly)** để bổ nghĩa.\n\n"
-            f"2. **Dấu hiệu nhận biết đuôi từ (Suffixes):**\n"
-            f"   - Danh từ: *-tion, -sion, -ment, -ance, -ence, -ity*\n"
-            f"   - Tính từ: *-ful, -ive, -able, -al, -ic*\n"
-            f"   - Trạng từ: *Tính từ + ly*\n\n"
-            f"👉 Bạn hãy áp dụng ngay quy tắc này vào câu hỏi bạn đang làm nhé!"
-        )
-
-    elif action == "give_examples" or "ví dụ" in msg_lower or "vi du" in msg_lower:
-        response_text = (
-            f"📝 **DeepTutor: 3 Ngữ cảnh thực tế hay gặp nhất trong đề thi TOEIC:**\n\n"
-            f"1. **Thông báo nội bộ công ty (Office Memo - Part 5):**\n"
-            f"   *\"All employees must submit their travel expense **reports** by Friday afternoon.\"*\n"
-            f"   ↳ Cần danh từ số nhiều *reports* làm tân ngữ sau tính từ ghép *travel expense*.\n\n"
-            f"2. **Email trao đổi đối tác (Business Correspondence - Part 6):**\n"
-            f"   *\"The board of directors has **unanimously** approved the commercial proposal.\"*\n"
-            f"   ↳ Trạng từ *unanimously* (nhất trí 100%) đứng kẹp giữa trợ động từ *has* và phân từ *approved*.\n\n"
-            f"3. **Hợp đồng & Đánh giá nhân sự (Part 7):**\n"
-            f"   *\"Ms. Davis was commended for her **exceptional** dedication to client satisfaction.\"*\n"
-            f"   ↳ Tính từ *exceptional* (xuất sắc, nổi trội) bổ nghĩa cho danh từ *dedication*."
-        )
-
-    elif action == "quiz" or "bài tập" in msg_lower or "bai tap" in msg_lower or "trac nghiem" in msg_lower:
-        quiz_item = {
-            "question": "The company's latest software update will significantly improve employee _______ across all regional offices.",
-            "options": [
-                "A. productive",
-                "B. productivity",
-                "C. productively",
-                "D. produce"
-            ],
-            "correct": "B",
-            "explanation": "Sau danh từ 'employee' đóng vai trò bổ nghĩa cần một danh từ chính 'productivity' để tạo thành cụm danh từ 'năng suất nhân viên'. 'Productivity' (n) là phương án chính xác."
-        }
-        quiz_data = [quiz_item]
-        response_text = (
-            f"🎯 **DeepTutor Mini-Quiz: Kiểm tra phản xạ tức thì (Mục tiêu {target_score}+):**\n\n"
-            f"Tôi vừa tạo 1 câu hỏi bám sát format đề thi ETS mới nhất dưới đây. "
-            f"Bạn hãy bấm chọn phương án trực tiếp để kiểm tra xem mình đã nắm chắc quy tắc chưa nhé!"
-        )
-
-    elif action == "mistake_analysis" or "lỗi sai" in msg_lower or "loi sai" in msg_lower or "bẫy" in msg_lower:
-        response_text = (
-            f"⚠️ **DeepTutor: Phân tích 2 bẫy kinh điển ETS hay gài ({profile_ctx}):**\n\n"
-            f"1. **Bẫy tính từ đuôi -ing và -ed trong Part 5:**\n"
-            f"   - Đuôi *-ing* diễn tả **bản chất, đặc điểm của sự vật/sự việc** (*an inspiring speech* - bài phát biểu truyền cảm hứng).\n"
-            f"   - Đuôi *-ed* diễn tả **cảm xúc của con người** (*feeling inspired* - cảm thấy được truyền cảm hứng).\n\n"
-            f"2. **Bẫy lặp từ & đồng âm trong Listening Part 2:**\n"
-            f"   - Khi nghe thấy một từ xuất hiện y hệt trong câu hỏi lặp lại ở đáp án, 80% đó là **bẫy gây nhiễu (distractor)**.\n"
-            f"   - Đáp án đúng của các câu hỏi điểm cao thường được **paraphrase** bằng từ đồng nghĩa hoặc câu trả lời gián tiếp."
-        )
-
-    else:
-        response_text = (
-            f"Xin chào {user_name}! Tôi là **DeepTutor TOEIC**, trợ lý học tập cá nhân hóa thông minh của bạn. 🌟\n\n"
-            f"Mục tiêu hiện tại của bạn là **{target_score} điểm**. "
-            f"Tôi đồng hành cùng bạn để phân tích bẫy đề thi, chỉ ra mẹo nhận biết 5 giây và củng cố phản xạ.\n\n"
-            f"💡 **Bạn có thể thử nhanh:**\n"
-            f"- Bấm **'Giải thích đơn giản hơn'** nếu gặp quy tắc ngữ pháp phức tạp.\n"
-            f"- Bấm **'Cho ví dụ thực tế'** để xem cách từ vựng xuất hiện trong đề thi.\n"
-            f"- Bấm **'Tạo bài tập kiểm tra'** để làm ngay câu trắc nghiệm phản xạ.\n"
-            f"- Hoặc dán trực tiếp bất kỳ câu hỏi nào bạn đang thắc mắc vào đây!"
-        )
+    # Transparent notice when AI Pool has no valid key or all providers failed
+    err_reason = str(gemini_res.get("error") or "Chưa cấu hình API key hợp lệ trong Admin AI Pool.").strip()
+    if len(err_reason) > 220:
+        err_reason = err_reason[:220] + "..."
+    clean_snippet = (message or "").strip().replace("\n", " ")[:180]
+    response_text = (
+        f"⚠️ **Chưa kết nối được Gia sư AI từ AI Pool**\n\n"
+        f"- **Lý do:** {err_reason}\n"
+        + (f"- **Câu hỏi của bạn:** \"{clean_snippet}\"\n\n" if clean_snippet else "\n")
+        + "Hệ thống **không trả lời dập khuôn** khi AI chưa phản hồi. Vui lòng kiểm tra lại API key / hạn mức của các mô hình AI (Gemini, Groq, OpenRouter) trong **Admin → Cấu hình AI**, rồi gửi lại câu hỏi nhé!"
+    )
 
     return {
         "reply": response_text,
-        "quiz_data": quiz_data,
-        "quiz": quiz_data[0] if quiz_data else None,
-        "source": "deeptutor_socratic_engine"
+        "quiz_data": None,
+        "quiz": None,
+        "ai_used": False,
+        "provider": "fallback",
+        "model": "",
+        "error": err_reason,
+        "source": "ai_unavailable",
     }

@@ -4,11 +4,66 @@
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <title>TOEIC Ra Trường - Luyện Thi TOEIC Chuẩn ETS & Gia Sư AI Cá Nhân Hóa</title>
-    <script src="https://accounts.google.com/gsi/client" async defer></script>
+    <!--page-seo-->
+    <meta name="description" content="Luyện thi TOEIC với bộ đề ETS, lộ trình cá nhân hóa, từ vựng SRS và Gia sư AI trên TOEIC Ra Trường AI." />
+    <meta property="og:title" content="TOEIC Ra Trường AI – Luyện thi TOEIC theo mục tiêu" />
+    <meta property="og:description" content="Thi thử đề ETS, luyện từng kỹ năng và theo dõi tiến độ cùng Gia sư AI." />
+    <meta name="twitter:title" content="TOEIC Ra Trường AI – Luyện thi TOEIC theo mục tiêu" />
+    <meta name="twitter:description" content="Thi thử đề ETS, luyện từng kỹ năng và theo dõi tiến độ cùng Gia sư AI." />
+    <title>TOEIC Ra Trường AI – Luyện thi TOEIC theo mục tiêu</title>
+    <!--/page-seo-->
+    <meta name="theme-color" content="#FAF8F4" />
+    <meta property="og:site_name" content="TOEIC Ra Trường AI" />
+    <meta property="og:locale" content="vi_VN" />
+    <meta property="og:type" content="website" />
+    <meta property="og:image" content="https://toeicratruong.top/og-toeic.jpg" />
+    <meta property="og:image:type" content="image/jpeg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="TOEIC Ra Trường AI – Thi thử ETS và lộ trình luyện thi cá nhân hóa" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:image" content="https://toeicratruong.top/og-toeic.jpg" />
+    <script>
+      (function () {
+        try {
+          var raw = localStorage.getItem('toeic_global_app_settings_v1');
+          var theme = null;
+          if (raw) {
+            var parsed = JSON.parse(raw);
+            if (parsed && (parsed.theme === 'dark' || parsed.theme === 'light')) {
+              theme = parsed.theme;
+            }
+          }
+          if (!theme && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+            theme = 'dark';
+          }
+          var isDark = theme === 'dark';
+          var root = document.documentElement;
+          root.classList.toggle('dark', isDark);
+          root.style.colorScheme = isDark ? 'dark' : 'light';
+          root.style.backgroundColor = isDark ? '#0B1120' : '#FAF9F6';
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', isDark ? '#0C111D' : '#FAF8F4');
+        } catch (e) {}
+      })();
+    </script>
+    <style>
+      html, body, #root { background-color: #FAF9F6; min-height: 100%; margin: 0; }
+      html.dark, html.dark body, html.dark #root { background-color: #0B1120; color: #F1F5F9; }
+      .boot-shell { min-height: 100vh; display: flex; flex-direction: column; }
+      .boot-topbar { height: 56px; border-bottom: 1px solid #E7E5E4; background: rgba(255,255,255,0.92); display: flex; align-items: center; justify-content: space-between; padding: 0 16px; }
+      html.dark .boot-topbar { background: rgba(15,23,42,0.92); border-color: #1E293B; }
+      .boot-bar { height: 14px; border-radius: 8px; background: #E7E5E4; }
+      .boot-card { border-radius: 16px; background: #FFFFFF; border: 1px solid #E7E5E4; padding: 16px; }
+      html.dark .boot-bar { background: #1E293B; }
+      html.dark .boot-card { background: #131C31; border-color: #1E293B; }
+    </style>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:ital,wght@0,400;0,500;0,600;0,700;0,800;1,400&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root"><!--boot-content--><div class="boot-shell" aria-hidden="true"><header class="boot-topbar"><div class="boot-bar" style="width:148px;height:20px"></div><div class="boot-bar" style="width:72px;height:28px"></div></header><main style="max-width:1120px;width:100%;margin:0 auto;padding:24px 16px;display:grid;gap:16px"><div class="boot-bar" style="width:210px;height:24px"></div><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px"><div class="boot-card" style="height:88px"></div><div class="boot-card" style="height:88px"></div></div><div class="boot-card" style="height:220px"></div></main></div><!--/boot-content--></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

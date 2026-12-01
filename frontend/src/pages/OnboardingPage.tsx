@@ -101,16 +101,16 @@ export const OnboardingPage: React.FC<OnboardingPageProps> = ({ onNavigate }) =>
 
   return (
     <div className="min-h-[calc(100vh-4rem)] bg-slate-50 py-12 px-4 sm:px-6 flex items-center justify-center">
-      <div className="max-w-2xl w-full bg-white border border-slate-200 rounded-3xl shadow-xl p-8 sm:p-10 relative overflow-hidden">
+      <div className="max-w-2xl w-full bg-white border border-slate-200 rounded-xl shadow-xl p-8 sm:p-10 relative overflow-hidden">
         {/* Stepper Progress Bar */}
         <div className="mb-8">
           <div className="flex items-center justify-between text-xs font-bold text-slate-400 mb-2">
-            <span className="text-blue-600">BƯỚC {currentStep} / 4</span>
+            <span className="text-[#1E3A8A]">BƯỚC {currentStep} / 4</span>
             <span>{Math.round((currentStep / 4) * 100)}% HOÀN THÀNH</span>
           </div>
           <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
             <div
-              className="h-full bg-blue-600 rounded-full transition-all duration-300"
+              className="h-full bg-[#1E3A8A] rounded-full transition-all duration-300"
               style={{ width: `${(currentStep / 4) * 100}%` }}
             ></div>
           </div>
@@ -120,7 +120,7 @@ export const OnboardingPage: React.FC<OnboardingPageProps> = ({ onNavigate }) =>
         {currentStep === 1 && (
           <div className="space-y-6 animate-in fade-in slide-in-from-right-4 duration-200">
             <div>
-              <span className="text-xs font-bold text-blue-600 uppercase tracking-wider">Thiết lập mục tiêu</span>
+              <span className="text-xs font-bold text-[#1E3A8A] uppercase tracking-wider">Thiết lập mục tiêu</span>
               <h2 className="text-2xl font-extrabold text-slate-900 mt-1">
                 Bạn muốn cải thiện tiếng Anh để làm gì?
               </h2>
@@ -134,9 +134,9 @@ export const OnboardingPage: React.FC<OnboardingPageProps> = ({ onNavigate }) =>
                 <div
                   key={opt.id}
                   onClick={() => setPurpose(opt.id)}
-                  className={`p-4 rounded-2xl border-2 transition-all cursor-pointer flex items-center justify-between ${
+                  className={`p-4 rounded-xl border-2 transition-all cursor-pointer flex items-center justify-between ${
                     purpose === opt.id
-                      ? 'border-blue-600 bg-blue-50/60 shadow-xs'
+                      ? 'border-[#1E3A8A] bg-blue-50/60 shadow-xs'
                       : 'border-slate-200 hover:border-slate-300 bg-white'
                   }`}
                 >
@@ -145,11 +145,11 @@ export const OnboardingPage: React.FC<OnboardingPageProps> = ({ onNavigate }) =>
                     <p className="text-xs text-slate-500 mt-0.5">{opt.desc}</p>
                   </div>
                   <div
-                    className={`w-5 h-5 rounded-full border-2 flex items-center justify-center ${
-                      purpose === opt.id ? 'border-blue-600 bg-blue-600 text-white' : 'border-slate-300'
+                    className={`w-5 h-5 rounded-md border-2 flex items-center justify-center ${
+                      purpose === opt.id ? 'border-[#1E3A8A] bg-[#1E3A8A] text-white' : 'border-slate-300'
                     }`}
                   >
-                    {purpose === opt.id && <CheckCircle2 className="w-4 h-4 fill-white text-blue-600" />}
+                    {purpose === opt.id && <CheckCircle2 className="w-4 h-4 fill-white text-[#1E3A8A]" />}
                   </div>
                 </div>
               ))}
@@ -161,7 +161,7 @@ export const OnboardingPage: React.FC<OnboardingPageProps> = ({ onNavigate }) =>
         {currentStep === 2 && (
           <div className="space-y-6 animate-in fade-in slide-in-from-right-4 duration-200">
             <div>
-              <span className="text-xs font-bold text-blue-600 uppercase tracking-wider">Cột mốc kỳ vọng</span>
+              <span className="text-xs font-bold text-[#1E3A8A] uppercase tracking-wider">Cột mốc kỳ vọng</span>
               <h2 className="text-2xl font-extrabold text-slate-900 mt-1">
                 Mục tiêu điểm số TOEIC của bạn?
               </h2>
@@ -175,9 +175,9 @@ export const OnboardingPage: React.FC<OnboardingPageProps> = ({ onNavigate }) =>
                 <div
                   key={opt.score}
                   onClick={() => setTargetScore(opt.score)}
-                  className={`p-4 rounded-2xl border-2 transition-all cursor-pointer flex items-center justify-between ${
+                  className={`p-4 rounded-xl border-2 transition-all cursor-pointer flex items-center justify-between ${
                     targetScore === opt.score
-                      ? 'border-blue-600 bg-blue-50/60 shadow-xs'
+                      ? 'border-[#1E3A8A] bg-blue-50/60 shadow-xs'
                       : 'border-slate-200 hover:border-slate-300 bg-white'
                   }`}
                 >
@@ -186,11 +186,11 @@ export const OnboardingPage: React.FC<OnboardingPageProps> = ({ onNavigate }) =>
                     <p className="text-xs text-slate-500 mt-0.5">{opt.desc}</p>
                   </div>
                   <div
-                    className={`w-5 h-5 rounded-full border-2 flex items-center justify-center ${
-                      targetScore === opt.score ? 'border-blue-600 bg-blue-600 text-white' : 'border-slate-300'
+                    className={`w-5 h-5 rounded-md border-2 flex items-center justify-center ${
+                      targetScore === opt.score ? 'border-[#1E3A8A] bg-[#1E3A8A] text-white' : 'border-slate-300'
                     }`}
                   >
-                    {targetScore === opt.score && <CheckCircle2 className="w-4 h-4 fill-white text-blue-600" />}
+                    {targetScore === opt.score && <CheckCircle2 className="w-4 h-4 fill-white text-[#1E3A8A]" />}
                   </div>
                 </div>
               ))}
@@ -202,7 +202,7 @@ export const OnboardingPage: React.FC<OnboardingPageProps> = ({ onNavigate }) =>
         {currentStep === 3 && (
           <div className="space-y-6 animate-in fade-in slide-in-from-right-4 duration-200">
             <div>
-              <span className="text-xs font-bold text-blue-600 uppercase tracking-wider">Quản lý thời gian</span>
+              <span className="text-xs font-bold text-[#1E3A8A] uppercase tracking-wider">Quản lý thời gian</span>
               <h2 className="text-2xl font-extrabold text-slate-900 mt-1">
                 Bạn có thể học bao nhiêu thời gian mỗi ngày?
               </h2>
@@ -216,9 +216,9 @@ export const OnboardingPage: React.FC<OnboardingPageProps> = ({ onNavigate }) =>
                 <div
                   key={opt.mins}
                   onClick={() => setDailyMinutes(opt.mins)}
-                  className={`p-4 rounded-2xl border-2 transition-all cursor-pointer flex items-center justify-between ${
+                  className={`p-4 rounded-xl border-2 transition-all cursor-pointer flex items-center justify-between ${
                     dailyMinutes === opt.mins
-                      ? 'border-blue-600 bg-blue-50/60 shadow-xs'
+                      ? 'border-[#1E3A8A] bg-blue-50/60 shadow-xs'
                       : 'border-slate-200 hover:border-slate-300 bg-white'
                   }`}
                 >
@@ -227,11 +227,11 @@ export const OnboardingPage: React.FC<OnboardingPageProps> = ({ onNavigate }) =>
                     <p className="text-xs text-slate-500 mt-0.5">{opt.desc}</p>
                   </div>
                   <div
-                    className={`w-5 h-5 rounded-full border-2 flex items-center justify-center ${
-                      dailyMinutes === opt.mins ? 'border-blue-600 bg-blue-600 text-white' : 'border-slate-300'
+                    className={`w-5 h-5 rounded-md border-2 flex items-center justify-center ${
+                      dailyMinutes === opt.mins ? 'border-[#1E3A8A] bg-[#1E3A8A] text-white' : 'border-slate-300'
                     }`}
                   >
-                    {dailyMinutes === opt.mins && <CheckCircle2 className="w-4 h-4 fill-white text-blue-600" />}
+                    {dailyMinutes === opt.mins && <CheckCircle2 className="w-4 h-4 fill-white text-[#1E3A8A]" />}
                   </div>
                 </div>
               ))}
@@ -244,7 +244,7 @@ export const OnboardingPage: React.FC<OnboardingPageProps> = ({ onNavigate }) =>
           <div className="space-y-6 animate-in fade-in slide-in-from-right-4 duration-200">
             <div className="flex items-center justify-between">
               <div>
-                <span className="text-xs font-bold text-blue-600 uppercase tracking-wider">Kỹ năng ưu tiên</span>
+                <span className="text-xs font-bold text-[#1E3A8A] uppercase tracking-wider">Kỹ năng ưu tiên</span>
                 <h2 className="text-2xl font-extrabold text-slate-900 mt-1">
                   Bạn muốn cải thiện kỹ năng nào?
                 </h2>
@@ -252,7 +252,7 @@ export const OnboardingPage: React.FC<OnboardingPageProps> = ({ onNavigate }) =>
               <button
                 type="button"
                 onClick={handleSelectAllSkills}
-                className="px-3 py-1.5 text-xs font-bold text-blue-600 bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors cursor-pointer"
+                className="px-3 py-1.5 text-xs font-bold text-[#1E3A8A] bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors cursor-pointer"
               >
                 Đánh giá toàn diện
               </button>
@@ -265,27 +265,27 @@ export const OnboardingPage: React.FC<OnboardingPageProps> = ({ onNavigate }) =>
                   <div
                     key={opt.id}
                     onClick={() => toggleSkill(opt.id)}
-                    className={`p-4 rounded-2xl border-2 transition-all cursor-pointer flex items-center justify-between ${
+                    className={`p-4 rounded-xl border-2 transition-all cursor-pointer flex items-center justify-between ${
                       isChecked
-                        ? 'border-blue-600 bg-blue-50/60 shadow-xs'
+                        ? 'border-[#1E3A8A] bg-blue-50/60 shadow-xs'
                         : 'border-slate-200 hover:border-slate-300 bg-white'
                     }`}
                   >
                     <span className="text-sm font-bold text-slate-900">{opt.label}</span>
                     <div
                       className={`w-5 h-5 rounded-md border-2 flex items-center justify-center ${
-                        isChecked ? 'border-blue-600 bg-blue-600 text-white' : 'border-slate-300'
+                        isChecked ? 'border-[#1E3A8A] bg-[#1E3A8A] text-white' : 'border-slate-300'
                       }`}
                     >
-                      {isChecked && <CheckCircle2 className="w-4 h-4 fill-white text-blue-600" />}
+                      {isChecked && <CheckCircle2 className="w-4 h-4 fill-white text-[#1E3A8A]" />}
                     </div>
                   </div>
                 );
               })}
             </div>
 
-            <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl text-xs text-slate-600 flex items-center gap-3">
-              <Sparkles className="w-5 h-5 text-blue-600 shrink-0" />
+            <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-600 flex items-center gap-3">
+              <Sparkles className="w-5 h-5 text-[#1E3A8A] shrink-0" />
               <span>
                 Ngay sau bước này, hệ thống sẽ đưa bạn đến bài <strong>Đánh giá năng lực đầu vào</strong> để chẩn đoán điểm số hiện tại và vẽ lộ trình thích ứng.
               </span>
@@ -299,7 +299,7 @@ export const OnboardingPage: React.FC<OnboardingPageProps> = ({ onNavigate }) =>
             <button
               type="button"
               onClick={() => setCurrentStep((prev) => prev - 1)}
-              className="px-4 py-2.5 text-xs font-bold text-slate-600 hover:text-slate-900 flex items-center gap-1.5 rounded-xl hover:bg-slate-100 transition-colors cursor-pointer"
+              className="px-4 py-2.5 text-xs font-bold text-slate-600 hover:text-slate-900 flex items-center gap-1.5 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer"
             >
               <ArrowLeft className="w-4 h-4" />
               Quay lại
@@ -312,7 +312,7 @@ export const OnboardingPage: React.FC<OnboardingPageProps> = ({ onNavigate }) =>
             <button
               type="button"
               onClick={() => setCurrentStep((prev) => prev + 1)}
-              className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer"
+              className="px-4 sm:px-6 py-2.5 bg-[#1E3A8A] hover:bg-[#172554] text-white font-bold text-xs rounded-lg shadow-xs transition-colors flex items-center gap-1.5 cursor-pointer"
             >
               Tiếp tục
               <ArrowRight className="w-4 h-4" />
@@ -322,7 +322,7 @@ export const OnboardingPage: React.FC<OnboardingPageProps> = ({ onNavigate }) =>
               type="button"
               disabled={isSubmitting || focusSkills.length === 0}
               onClick={handleFinish}
-              className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-md shadow-blue-500/20 transition-colors flex items-center gap-2 disabled:opacity-50 cursor-pointer"
+              className="px-4 sm:px-6 py-2.5 bg-[#1E3A8A] hover:bg-[#172554] text-white font-bold text-xs rounded-lg shadow-md shadow-blue-500/20 transition-colors flex items-center gap-2 disabled:opacity-50 cursor-pointer"
             >
               {isSubmitting ? 'Đang tạo lộ trình...' : 'Hoàn tất & Bắt đầu đánh giá'}
               <ArrowRight className="w-4 h-4" />

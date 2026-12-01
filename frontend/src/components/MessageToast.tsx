@@ -26,7 +26,7 @@ export const MessageToast: React.FC<MessageToastProps> = ({ currentChatUserId, o
       if (currentChatUserId === msg.sender_id) return;
 
       const senderName = msg.sender_name || 'Học viên TOEIC';
-      const senderAvatar = msg.sender_avatar || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150';
+      const senderAvatar = msg.sender_avatar || '';
 
       setToast((prev) => {
         const count = prev && prev.senderId === msg.sender_id ? prev.count + 1 : 1;
@@ -65,14 +65,20 @@ export const MessageToast: React.FC<MessageToastProps> = ({ currentChatUserId, o
           onOpenConversation(toast.senderId);
           setToast(null);
         }}
-        className="bg-white/95 backdrop-blur-md rounded-2xl border border-blue-200/90 shadow-2xl p-4 cursor-pointer hover:border-blue-400 hover:shadow-blue-500/10 transition-all flex items-start gap-3 group"
+        className="bg-white/95 backdrop-blur-md rounded-xl border border-blue-200/90 shadow-2xl p-4 cursor-pointer hover:border-blue-400 hover:shadow-blue-500/10 transition-all flex items-start gap-3 group"
       >
         <div className="relative shrink-0">
-          <img
-            src={toast.senderAvatar}
-            alt={toast.senderName}
-            className="w-10 h-10 rounded-full object-cover border border-slate-200"
-          />
+          {toast.senderAvatar ? (
+            <img
+              src={toast.senderAvatar}
+              alt={toast.senderName}
+              className="w-10 h-10 rounded-full object-cover border border-slate-200"
+            />
+          ) : (
+            <div className="w-10 h-10 rounded-full bg-[#1E3A8A] text-white font-bold text-sm flex items-center justify-center border border-slate-200">
+              {toast.senderName.charAt(0).toUpperCase()}
+            </div>
+          )}
           <span className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-500 border-2 border-white ring-1 ring-emerald-400" />
         </div>
 

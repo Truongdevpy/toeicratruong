@@ -1,4 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import { notifyStudyAudioPlay } from '../utils/studyAudioSignal';
+import React, { useState, useEffect, useRef } from 'react';
+import { useSafeTimers } from '../hooks/useSafeTimers';
 import {
   Volume2,
   Copy,
@@ -122,6 +124,25 @@ export const RichDictionaryCard: React.FC<RichDictionaryCardProps> = ({
   const [showCustomMeaningInput, setShowCustomMeaningInput] = useState(false);
   const [customMeaningText, setCustomMeaningText] = useState('');
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const { setSafeTimeout } = useSafeTimers();
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (audioRef.current) {
+        audioRef.current.onended = null;
+        audioRef.current.onerror = null;
+        audioRef.current.pause();
+        audioRef.current = null;
+      }
+      if (typeof window !== 'undefined' && window.speechSynthesis) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, []);
 
   useEffect(() => {
     setSavedInBasket(isSaved);
@@ -134,13 +155,26 @@ export const RichDictionaryCard: React.FC<RichDictionaryCardProps> = ({
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
-    setTimeout(() => {
+    setSafeTimeout(() => {
       setToastMessage(null);
     }, 2800);
   };
 
+  const stopCurrentSpeech = () => {
+    if (audioRef.current) {
+      audioRef.current.onended = null;
+      audioRef.current.onerror = null;
+      audioRef.current.pause();
+      audioRef.current = null;
+    }
+    if (typeof window !== 'undefined' && window.speechSynthesis) {
+      window.speechSynthesis.cancel();
+    }
+  };
+
   const playSpeech = (text: string, accent: 'US' | 'UK') => {
     if (!text) return;
+    stopCurrentSpeech();
     setPlayingAccent(accent);
 
     const lang = accent === 'UK' ? 'en-GB' : 'en-US';
@@ -148,36 +182,44 @@ export const RichDictionaryCard: React.FC<RichDictionaryCardProps> = ({
 
     if (audioUrl && audioUrl.startsWith('http')) {
       const audio = new Audio(audioUrl);
-      audio.onended = () => setPlayingAccent(null);
-      audio.onerror = () => {
+      audioRef.current = audio;
+      let fellBack = false;
+      const fallbackOnce = () => {
+        if (fellBack || !isMountedRef.current || audioRef.current !== audio) return;
+        fellBack = true;
+        audioRef.current = null;
         fallbackSynthesis(text, lang);
       };
-      audio.play().catch(() => {
-        fallbackSynthesis(text, lang);
-      });
+      audio.onended = () => {
+        if (audioRef.current === audio) audioRef.current = null;
+        if (isMountedRef.current) setPlayingAccent(null);
+      };
+      audio.onerror = fallbackOnce;
+      audio.play().catch(fallbackOnce);
     } else {
       fallbackSynthesis(text, lang);
     }
   };
 
   const fallbackSynthesis = (text: string, lang: string) => {
-    if (!window.speechSynthesis) {
-      setPlayingAccent(null);
+    if (typeof window === 'undefined' || !window.speechSynthesis) {
+      if (isMountedRef.current) setPlayingAccent(null);
       return;
     }
     window.speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.lang = lang;
     utterance.rate = 0.9;
-    utterance.onend = () => setPlayingAccent(null);
-    utterance.onerror = () => setPlayingAccent(null);
+    utterance.onend = () => { if (isMountedRef.current) setPlayingAccent(null); };
+    utterance.onerror = () => { if (isMountedRef.current) setPlayingAccent(null); };
 
     const voices = window.speechSynthesis.getVoices();
     const preferredVoice = voices.find((v) => v.lang.toLowerCase().startsWith(lang.toLowerCase()));
     if (preferredVoice) {
       utterance.voice = preferredVoice;
     }
-    window.speechSynthesis.speak(utterance);
+    notifyStudyAudioPlay('dictionary-tts');
+      window.speechSynthesis.speak(utterance);
   };
 
   const wordDetail = result?.word_detail;
@@ -209,7 +251,7 @@ export const RichDictionaryCard: React.FC<RichDictionaryCardProps> = ({
   };
 
   return (
-    <div className={`bg-white rounded-3xl border border-slate-200 shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150 flex flex-col text-slate-800 font-sans select-text relative ${maxHeight} ${className}`}>
+    <div className={`bg-white rounded-xl border border-slate-200 shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150 flex flex-col text-slate-800 font-sans select-text relative ${maxHeight} ${className}`}>
       {/* Top Header */}
       <div className="p-4 sm:p-5 border-b border-slate-100 flex items-start justify-between gap-3 bg-white sticky top-0 z-20 shrink-0">
         <div className="space-y-1 flex-1 min-w-0">
@@ -217,7 +259,7 @@ export const RichDictionaryCard: React.FC<RichDictionaryCardProps> = ({
             <h2 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight truncate">
               {wordDetail?.word || result?.original_text || 'Tra từ'}
             </h2>
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-600 text-white text-[10px] font-extrabold shadow-xs">
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#1E3A8A] text-white text-[10px] font-extrabold shadow-xs">
               <Sparkles className="w-3 h-3 text-blue-200" />
               AI
             </span>
@@ -273,7 +315,7 @@ export const RichDictionaryCard: React.FC<RichDictionaryCardProps> = ({
             <span className="text-xs font-semibold text-slate-500">Đang phân tích từ điển AI...</span>
           </div>
         ) : error ? (
-          <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs space-y-2">
+          <div className="p-4 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs space-y-2">
             <p className="font-semibold">{error}</p>
           </div>
         ) : result ? (
@@ -296,9 +338,9 @@ export const RichDictionaryCard: React.FC<RichDictionaryCardProps> = ({
                           setActiveTabId(tab.id);
                           setIsCardFlipped(false);
                         }}
-                        className={`px-3 py-1 rounded-full text-xs font-bold transition-all cursor-pointer ${
+                        className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                           activeTabId === tab.id
-                            ? 'bg-blue-600 text-white shadow-xs'
+                            ? 'bg-[#1E3A8A] text-white shadow-xs'
                             : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                         }`}
                       >
@@ -306,7 +348,7 @@ export const RichDictionaryCard: React.FC<RichDictionaryCardProps> = ({
                       </button>
                     ))
                   ) : (
-                    <span className="px-3 py-1 rounded-full text-xs font-bold bg-blue-600 text-white">
+                    <span className="px-3 py-1 rounded-md text-xs font-bold bg-[#1E3A8A] text-white">
                       Từ
                     </span>
                   )}
@@ -321,7 +363,7 @@ export const RichDictionaryCard: React.FC<RichDictionaryCardProps> = ({
               {/* Flashcard Surface */}
               <div
                 onClick={() => setIsCardFlipped((prev) => !prev)}
-                className="p-5 rounded-2xl border border-blue-200/90 bg-gradient-to-b from-blue-50/30 to-white hover:border-blue-400 hover:shadow-md transition-all duration-200 cursor-pointer text-center space-y-4 select-none group relative"
+                className="p-5 rounded-xl border border-blue-200/90 bg-gradient-to-b from-blue-50/30 to-white hover:border-blue-400 hover:shadow-md transition-all duration-200 cursor-pointer text-center space-y-4 select-none group relative"
               >
                 {!isCardFlipped ? (
                   <div className="space-y-1 animate-in fade-in duration-150">
@@ -353,7 +395,7 @@ export const RichDictionaryCard: React.FC<RichDictionaryCardProps> = ({
                   <button
                     type="button"
                     onClick={() => playSpeech(currentCardTab?.audio_text || wordDetail?.word || result.original_text, 'US')}
-                    className="px-3.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-bold text-xs flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer"
+                    className="px-3.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-bold text-xs flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer"
                   >
                     <Volume2 className="w-3.5 h-3.5 text-blue-600" />
                     <span>Nghe</span>
@@ -363,10 +405,10 @@ export const RichDictionaryCard: React.FC<RichDictionaryCardProps> = ({
                     type="button"
                     onClick={() => handleSaveCard()}
                     disabled={savedInBasket}
-                    className={`px-4 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer ${
+                    className={`px-4 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer ${
                       savedInBasket
                         ? 'bg-emerald-600 text-white'
-                        : 'bg-blue-600 hover:bg-blue-700 text-white'
+                        : 'bg-[#1E3A8A] hover:bg-[#172554] text-white'
                     }`}
                   >
                     {savedInBasket ? (
@@ -421,7 +463,7 @@ export const RichDictionaryCard: React.FC<RichDictionaryCardProps> = ({
                       key={idx}
                       type="button"
                       onClick={() => onLookupWord && onLookupWord(syn.word)}
-                      className="px-2.5 py-1 rounded-xl bg-slate-100 hover:bg-blue-50 hover:text-blue-700 border border-slate-200/80 text-xs text-slate-700 transition-colors flex items-center gap-1 cursor-pointer"
+                      className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-blue-50 hover:text-blue-700 border border-slate-200/80 text-xs text-slate-700 transition-colors flex items-center gap-1 cursor-pointer"
                     >
                       <strong className="font-bold">{syn.word}</strong>
                       {syn.meaning && (
@@ -438,7 +480,7 @@ export const RichDictionaryCard: React.FC<RichDictionaryCardProps> = ({
 
             {/* 5. Mẹo TOEIC (TOEIC Tip) */}
             {wordDetail?.toeic_tip && (
-              <div className="p-3.5 bg-amber-50/70 rounded-2xl border border-amber-200/80 space-y-1 text-xs">
+              <div className="p-3.5 bg-amber-50/70 rounded-lg border border-amber-200/80 space-y-1 text-xs">
                 <div className="flex items-center gap-1.5 font-bold text-amber-900">
                   <span>💡</span>
                   <span>Mẹo TOEIC</span>
@@ -455,7 +497,7 @@ export const RichDictionaryCard: React.FC<RichDictionaryCardProps> = ({
                 <h4 className="text-xs font-bold text-slate-900 tracking-wide">Nghĩa khác tham khảo</h4>
                 <div className="space-y-2">
                   {wordDetail.other_meanings.map((om, idx) => (
-                    <div key={idx} className="p-3 bg-slate-50/80 rounded-2xl border border-slate-100 space-y-1.5">
+                    <div key={idx} className="p-3 bg-slate-50/80 rounded-lg border border-slate-100 space-y-1.5">
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-1.5 font-bold">
                           <span className="px-1.5 py-0.5 rounded-md bg-blue-100 text-blue-700 text-[10px] font-mono">
@@ -486,13 +528,13 @@ export const RichDictionaryCard: React.FC<RichDictionaryCardProps> = ({
                   ))}
 
                   {showCustomMeaningInput ? (
-                    <div className="p-3 bg-blue-50/60 rounded-2xl border border-blue-200 space-y-2">
+                    <div className="p-3 bg-blue-50/60 rounded-lg border border-blue-200 space-y-2">
                       <input
                         type="text"
                         value={customMeaningText}
                         onChange={(e) => setCustomMeaningText(e.target.value)}
                         placeholder="Nhập nghĩa riêng hoặc ghi chú ghi nhớ của bạn..."
-                        className="w-full px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-xs text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-blue-600"
+                        className="w-full px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-xs text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-blue-600"
                       />
                       <div className="flex items-center justify-end gap-2 text-xs">
                         <button
@@ -511,7 +553,7 @@ export const RichDictionaryCard: React.FC<RichDictionaryCardProps> = ({
                               setCustomMeaningText('');
                             }
                           }}
-                          className="px-3 py-1 bg-blue-600 text-white rounded-lg font-bold"
+                          className="px-3 py-1 bg-[#1E3A8A] text-white rounded-lg font-bold"
                         >
                           Lưu nghĩa riêng
                         </button>
@@ -558,7 +600,7 @@ export const RichDictionaryCard: React.FC<RichDictionaryCardProps> = ({
                       key={idx}
                       type="button"
                       onClick={() => onLookupWord && onLookupWord(kv.word)}
-                      className="px-2.5 py-1 rounded-xl bg-blue-50 hover:bg-blue-100 border border-blue-200 text-xs font-bold text-blue-700 transition-colors flex items-center gap-1 cursor-pointer"
+                      className="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 border border-blue-200 text-xs font-bold text-blue-700 transition-colors flex items-center gap-1 cursor-pointer"
                       title={kv.meaning}
                     >
                       <span>{kv.word}</span>
@@ -579,7 +621,7 @@ export const RichDictionaryCard: React.FC<RichDictionaryCardProps> = ({
             <button
               type="button"
               onClick={() => setShowDifficultyMenu((prev) => !prev)}
-              className="px-3 py-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-bold text-xs flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer"
+              className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-bold text-xs flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer"
             >
               <FolderPlus className="w-3.5 h-3.5 text-blue-600" />
               <span>Thêm vào <strong>Luyện theo độ khó</strong></span>
@@ -587,7 +629,7 @@ export const RichDictionaryCard: React.FC<RichDictionaryCardProps> = ({
             </button>
 
             {showDifficultyMenu && (
-              <div className="absolute bottom-full left-0 mb-2 w-56 bg-white rounded-2xl border border-slate-200 shadow-xl p-1.5 space-y-1 z-30 animate-in fade-in duration-150">
+              <div className="absolute bottom-full left-0 mb-2 w-56 bg-white rounded-xl border border-slate-200 shadow-xl p-1.5 space-y-1 z-30 animate-in fade-in duration-150">
                 {[
                   { label: 'Cơ bản (Band 450 - Dễ)', color: 'text-emerald-700' },
                   { label: 'Tiêu chuẩn (Band 650 - Vừa)', color: 'text-blue-700' },
@@ -598,7 +640,7 @@ export const RichDictionaryCard: React.FC<RichDictionaryCardProps> = ({
                     key={i}
                     type="button"
                     onClick={() => handleDifficultySelect(opt.label)}
-                    className={`w-full text-left px-3 py-2 rounded-xl text-xs font-bold hover:bg-slate-50 transition-colors flex items-center justify-between ${opt.color} cursor-pointer`}
+                    className={`w-full text-left px-3 py-2 rounded-lg text-xs font-bold hover:bg-slate-50 transition-colors flex items-center justify-between ${opt.color} cursor-pointer`}
                   >
                     <span>{opt.label}</span>
                     <Plus className="w-3 h-3 text-slate-400" />

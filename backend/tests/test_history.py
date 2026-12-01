@@ -46,6 +46,26 @@ def test_record_question_and_correct_list():
     assert corr_res.status_code == 200
     assert "test_q_hist_1" in corr_res.json()["correct_question_ids"]
 
+
+def test_record_question_idempotency_deduplication():
+    payload = {
+        "question_id": "test_q_idemp_1",
+        "selected_option": "C",
+        "correct_option": "C",
+        "is_correct": True,
+        "time_spent_sec": 10
+    }
+    # First submit
+    res1 = client.post("/api/history/record-question", json=payload)
+    assert res1.status_code == 200
+    first_id = res1.json()["id"]
+
+    # Immediate duplicate submit within debounce window
+    res2 = client.post("/api/history/record-question", json=payload)
+    assert res2.status_code == 200
+    assert res2.json()["deduplicated"] is True
+    assert res2.json()["id"] == first_id
+
 def test_test_history_endpoints():
     res = client.get("/api/history/tests")
     assert res.status_code == 200

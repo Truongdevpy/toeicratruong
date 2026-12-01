@@ -1,0 +1,66 @@
+name: toeic-production
+
+x-logs: &rotated-logs
+  driver: json-file
+  options:
+    max-size: 5m
+    max-file: '5'
+
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    env_file: ${TOEIC_ENV_FILE:-.env.production}
+    environment:
+      ENVIRONMENT: production
+      ALLOW_DEMO_AUTH: 'false'
+      ALLOW_DEV_OTP: 'false'
+      MAX_REQUEST_BODY_BYTES: '52428800'
+      SQLITE_BACKUP_INTERVAL_HOURS: ${SQLITE_BACKUP_INTERVAL_HOURS:-24}
+    volumes:
+      - sqlite_data:/app/backend/state
+      # Contains media uploads, avatars and editable exam data outside the checkout.
+      - type: bind
+        source: ${TOEIC_CONTENT_DIR:?Set TOEIC_CONTENT_DIR to the persistent content directory}
+        target: /app/data/data
+        bind:
+          create_host_path: false
+      - backups:/app/backend/backups
+      - app_logs:/app/backend/logs
+    healthcheck:
+      test: ['CMD', 'python', '-c', 'import urllib.request; urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:8001/api/ready", headers={"X-Forwarded-Proto": "https"}), timeout=12).close()']
+      interval: 30s
+      timeout: 15s
+      # The first boot creates SQLite tables and validates media on the mounted disk.
+      start_period: 180s
+      retries: 3
+    restart: unless-stopped
+    logging: *rotated-logs
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-}
+        VITE_GOOGLE_CLIENT_ID: ${VITE_GOOGLE_CLIENT_ID:-}
+        VITE_PUBLIC_SITE_URL: ${FRONTEND_URL:?Set FRONTEND_URL to the public HTTPS origin}
+    depends_on:
+      backend:
+        condition: service_healthy
+    # Caddy on the VPS terminates TLS. Backend has no published port.
+    ports:
+      - '127.0.0.1:${TOEIC_HTTP_PORT:-8080}:80'
+    healthcheck:
+      test: ['CMD', 'wget', '-q', '--header=X-Forwarded-Proto: https', '-O', '/dev/null', 'http://127.0.0.1/api/ready']
+      interval: 30s
+      timeout: 15s
+      retries: 3
+    restart: unless-stopped
+    logging: *rotated-logs
+
+volumes:
+  sqlite_data:
+  backups:
+  app_logs:

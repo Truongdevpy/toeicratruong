@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Crown,
   X,
@@ -13,6 +13,7 @@ import {
   Clock
 } from 'lucide-react';
 import { api } from '../services/api';
+import { cleanDisplayName } from '../utils/displayName';
 import { chatService } from '../services/chatService';
 import { useAuth } from '../context/AuthContext';
 
@@ -36,6 +37,7 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
 }) => {
   const { user: currentUser } = useAuth();
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [profile, setProfile] = useState<any | null>(null);
   const [cheered, setCheered] = useState(false);
 
@@ -45,37 +47,21 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
   const [friendActionLoading, setFriendActionLoading] = useState(false);
   const [friendSuccessMsg, setFriendSuccessMsg] = useState<string | null>(null);
 
-  const loadProfile = useCallback(async (id: number) => {
+  const loadProfile = async (id: number) => {
     try {
       setLoading(true);
+      setLoadError(null);
       const res = await api.getPublicProfile(id, !isLeaderboardProfile);
       setProfile(res);
     } catch {
-      // Fallback
-      setProfile({
-        id,
-        user_id: id,
-        full_name: `H?c vi?n #${id}`,
-        avatar_url: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150',
-        school_or_org: 'C?ng ??ng TOEIC AI',
-        current_score: 680,
-        target_score: 800,
-        streak_days: 12,
-        questions_count: 320,
-        accuracy_pct: 78.5,
-        badge: 'Chi?n Binh Ch?m Ch?',
-        cheer_count: 24,
-        rank: 14,
-        strengths: ['Listening Part 1 & 2', 'Reading Part 5 Ng? ph?p'],
-        weak_areas: ['Listening Part 3', 'Reading Part 7'],
-        member_since: '08/2026'
-      });
+      setProfile(null);
+      setLoadError('Không thể tải hồ sơ học viên vào lúc này. Vui lòng thử lại sau.');
     } finally {
       setLoading(false);
     }
-  }, [isLeaderboardProfile]);
+  };
 
-  const checkFriendship = useCallback(async (id: number) => {
+  const checkFriendship = async (id: number) => {
     try {
       const res = await chatService.getFriendshipStatus(id);
       setFriendshipStatus(res.status);
@@ -83,12 +69,11 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
     } catch {
       setFriendshipStatus('none');
     }
-  }, []);
+  };
 
   useEffect(() => {
     if (isOpen && userId) {
       loadProfile(userId);
-      checkFriendship(userId);
     } else {
       setProfile(null);
       setCheered(false);
@@ -96,18 +81,33 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
       setRequestId(undefined);
       setFriendSuccessMsg(null);
     }
-  }, [isOpen, userId, loadProfile, checkFriendship]);
+  }, [isOpen, userId]);
+
+  useEffect(() => {
+    const realUid = profile?.user_id;
+    if (isOpen && realUid && currentUser && realUid !== currentUser.id) {
+      checkFriendship(realUid);
+    } else {
+      setFriendshipStatus('none');
+      setRequestId(undefined);
+    }
+  }, [isOpen, profile?.user_id, currentUser]);
 
 
 
   const handleSendFriendRequest = async () => {
-    const targetId = profile?.user_id || profile?.id || userId;
-    if (!targetId || friendActionLoading) return;
+    const targetId = profile?.user_id || (!isLeaderboardProfile ? (profile?.id || userId) : null);
+    if (!targetId || friendActionLoading) {
+      if (!profile?.user_id && isLeaderboardProfile) {
+        alert('Tài khoản này là tài khoản thi đua mẫu, chưa liên kết với người dùng thực để kết bạn.');
+      }
+      return;
+    }
     try {
       setFriendActionLoading(true);
       const res = await chatService.sendFriendRequest(targetId);
       setFriendSuccessMsg(res.message);
-      if (res.message && (res.message.includes('thành công') || res.message.includes('th?nh c?ng'))) {
+      if (res.message && res.message.includes('thành công')) {
         setFriendshipStatus('friends');
       } else {
         setFriendshipStatus('pending_sent');
@@ -133,8 +133,22 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
     }
   };
 
+  const handleDeclineFriendRequest = async () => {
+    if (!requestId || friendActionLoading) return;
+    try {
+      setFriendActionLoading(true);
+      await chatService.respondFriendRequest(requestId, 'reject');
+      setFriendshipStatus('none');
+      setFriendSuccessMsg('Đã từ chối lời mời kết bạn');
+    } catch {
+      alert('Không thể từ chối kết bạn');
+    } finally {
+      setFriendActionLoading(false);
+    }
+  };
+
   const handleRemoveFriend = async () => {
-    const targetId = profile?.user_id || profile?.id || userId;
+    const targetId = profile?.user_id || (!isLeaderboardProfile ? (profile?.id || userId) : null);
     if (!targetId || friendActionLoading) return;
     if (!window.confirm('Bạn có chắc muốn hủy kết bạn với người này không?')) return;
     try {
@@ -155,23 +169,31 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
       setCheered(true);
       setProfile((prev: any) => prev ? { ...prev, cheer_count: (prev.cheer_count || 0) + 1 } : prev);
       await api.cheerLeaderboardUser(profile.id);
-    } catch {}
+    } catch (err: any) {
+      setCheered(false);
+      setProfile((prev: any) => prev ? { ...prev, cheer_count: Math.max(0, (prev.cheer_count || 1) - 1) } : prev);
+      alert(err?.message || 'Không thể thả tim lúc này. Vui lòng thử lại.');
+    }
   };
 
   if (!isOpen) return null;
 
-  const targetUserId = profile?.user_id || profile?.id || userId;
-  const isSelf = currentUser && targetUserId === currentUser.id;
+  const targetUserId = profile?.user_id || (!isLeaderboardProfile ? (profile?.id || userId) : null);
+  const isSelf = Boolean(
+    currentUser &&
+    ((profile?.user_id && currentUser.id === profile.user_id) ||
+     (!profile?.user_id && !isLeaderboardProfile && (userId === currentUser.id || profile?.id === currentUser.id)))
+  );
 
   return (
     <div className="fixed inset-0 z-[9000] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs">
-      <div className="bg-white rounded-3xl w-full max-w-md shadow-2xl border border-slate-200 overflow-hidden space-y-4 animate-in fade-in zoom-in-95 duration-150">
+      <div className="bg-white rounded-xl w-full max-w-md shadow-2xl border border-slate-200 overflow-hidden space-y-4 animate-in fade-in zoom-in-95 duration-150">
         {/* Header Cover */}
         <div className="relative h-24 bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600 p-4 flex justify-end">
           <button
             type="button"
             onClick={onClose}
-            className="w-10 h-10 min-h-[44px] min-w-[44px] rounded-full bg-white/20 hover:bg-white/30 text-white flex items-center justify-center transition-colors cursor-pointer"
+            className="w-10 h-10 min-h-[44px] min-w-[44px] rounded-lg bg-white/20 hover:bg-white/30 text-white flex items-center justify-center transition-colors cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -195,17 +217,27 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
 
           {loading ? (
             <div className="py-12 text-center text-xs text-slate-500">Đang tải hồ sơ học viên...</div>
-          ) : profile ? (
+          ) : loadError || !profile ? (
+            <div className="py-10 text-center space-y-2" role="alert">
+              <p className="text-xs font-semibold text-rose-600">{loadError || 'Không tìm thấy hồ sơ học viên.'}</p>
+            </div>
+          ) : (
             <>
               {/* Avatar & Basic Info */}
               <div className="flex items-end justify-between">
                 <div className="relative">
-                  <img
-                    src={profile.avatar_url || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150'}
-                    alt={profile.full_name}
-                    className="w-20 h-20 rounded-2xl object-cover ring-4 ring-white shadow-md bg-white"
-                  />
-                  <span className="absolute -bottom-1 -right-1 px-2 py-0.5 rounded-full bg-blue-600 text-white font-black text-[10px] border-2 border-white shadow-xs">
+                  {profile.avatar_url ? (
+                    <img
+                      src={profile.avatar_url}
+                      alt={profile.full_name}
+                      className="w-20 h-20 rounded-xl object-cover ring-4 ring-white shadow-md bg-white"
+                    />
+                  ) : (
+                    <div className="w-20 h-20 rounded-xl ring-4 ring-white shadow-md bg-gradient-to-br from-blue-600 to-indigo-600 text-white font-black text-2xl flex items-center justify-center">
+                      {(profile.full_name || 'U').charAt(0).toUpperCase()}
+                    </div>
+                  )}
+                  <span className="absolute -bottom-1 -right-1 px-2 py-0.5 rounded-md bg-[#1E3A8A] text-white font-black text-[10px] border-2 border-white shadow-xs">
                     #{profile.rank || 15}
                   </span>
                 </div>
@@ -215,7 +247,7 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
                     type="button"
                     onClick={handleCheer}
                     disabled={cheered}
-                    className={`px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1 shadow-2xs transition-all cursor-pointer ${
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1 shadow-2xs transition-all cursor-pointer ${
                       cheered
                         ? 'bg-rose-50 text-rose-600 border border-rose-200'
                         : 'bg-white hover:bg-rose-50 text-slate-700 hover:text-rose-600 border border-slate-200'
@@ -233,7 +265,7 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
                         onClose();
                         onOpenRBAC();
                       }}
-                      className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-white text-xs font-bold flex items-center gap-1 shadow-2xs transition-all cursor-pointer"
+                      className="px-3 py-1.5 rounded-lg bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-white text-xs font-bold flex items-center gap-1 shadow-2xs transition-all cursor-pointer"
                     >
                       <Crown className="w-3.5 h-3.5 fill-white/20" />
                       <span>Gói VIP 👑</span>
@@ -248,7 +280,7 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
                           type="button"
                           onClick={handleSendFriendRequest}
                           disabled={friendActionLoading}
-                          className="px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-bold flex items-center gap-1 border border-emerald-200 shadow-2xs transition-colors cursor-pointer"
+                          className="px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-bold flex items-center gap-1 border border-emerald-200 shadow-2xs transition-colors cursor-pointer"
                         >
                           <UserPlus className="w-3.5 h-3.5" />
                           <span>Kết bạn</span>
@@ -263,15 +295,26 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
                       )}
 
                       {friendshipStatus === 'pending_received' && (
-                        <button
-                          type="button"
-                          onClick={handleAcceptFriendRequest}
-                          disabled={friendActionLoading}
-                          className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1 shadow-2xs transition-colors cursor-pointer"
-                        >
-                          <UserCheck className="w-3.5 h-3.5" />
-                          <span>Đồng ý</span>
-                        </button>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={handleAcceptFriendRequest}
+                            disabled={friendActionLoading}
+                            className="px-3 py-1.5 rounded-lg bg-[#1E3A8A] hover:bg-[#172554] text-white text-xs font-bold flex items-center gap-1 shadow-2xs transition-colors cursor-pointer"
+                          >
+                            <UserCheck className="w-3.5 h-3.5" />
+                            <span>Đồng ý</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleDeclineFriendRequest}
+                            disabled={friendActionLoading}
+                            className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-rose-50 text-slate-600 hover:text-rose-600 text-xs font-semibold flex items-center gap-1 border border-slate-200 transition-colors cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                            <span>Từ chối</span>
+                          </button>
+                        </div>
                       )}
 
                       {friendshipStatus === 'friends' && (
@@ -279,7 +322,7 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
                           type="button"
                           onClick={handleRemoveFriend}
                           disabled={friendActionLoading}
-                          className="px-2.5 py-1.5 rounded-xl bg-emerald-50 hover:bg-rose-50 text-emerald-700 hover:text-rose-600 text-xs font-bold flex items-center gap-1 border border-emerald-200 hover:border-rose-200 shadow-2xs transition-colors cursor-pointer group"
+                          className="px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-rose-50 text-emerald-700 hover:text-rose-600 text-xs font-bold flex items-center gap-1 border border-emerald-200 hover:border-rose-200 shadow-2xs transition-colors cursor-pointer group"
                           title="Nhấp để hủy kết bạn"
                         >
                           <UserCheck className="w-3.5 h-3.5 group-hover:hidden" />
@@ -296,10 +339,14 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        onClose();
-                        onOpenChat(targetUserId);
+                        if (targetUserId) {
+                          onClose();
+                          onOpenChat(targetUserId);
+                        } else {
+                          alert('Tài khoản này là tài khoản thi đua mẫu, chưa có hộp thư trực tiếp.');
+                        }
                       }}
-                      className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1 shadow-2xs transition-colors cursor-pointer"
+                      className="px-3 py-1.5 rounded-lg bg-[#1E3A8A] hover:bg-[#172554] text-white text-xs font-bold flex items-center gap-1 shadow-2xs transition-colors cursor-pointer"
                     >
                       <MessageSquare className="w-3.5 h-3.5" />
                       <span>Nhắn tin</span>
@@ -311,7 +358,7 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
               {/* Name & School */}
               <div>
                 <div className="flex items-center gap-2">
-                  <h3 className="text-base font-extrabold text-slate-900">{profile.full_name}</h3>
+                  <h3 className="text-base font-extrabold text-slate-900">{cleanDisplayName(profile.full_name)}</h3>
                   <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200/60 font-semibold text-[10px]">
                     {profile.badge}
                   </span>
@@ -322,7 +369,7 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
               </div>
 
               {/* 4 Stats Grid */}
-              <div className="grid grid-cols-4 gap-2 bg-slate-50 p-3 rounded-2xl border border-slate-200/80 text-center">
+              <div className="grid grid-cols-4 gap-2 bg-slate-50 p-3 rounded-lg border border-slate-200/80 text-center">
                 <div>
                   <div className="text-[10px] text-slate-500">Điểm hiện tại</div>
                   <div className="text-sm font-black text-blue-600 mt-0.5">{profile.current_score}</div>
@@ -379,7 +426,7 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
                 )}
               </div>
             </>
-          ) : null}
+          )}
         </div>
       </div>
     </div>

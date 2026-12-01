@@ -51,7 +51,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   onOpenSettings,
   unreadMessagesCount: _unreadMessagesCount = 0
 }) => {
-  const { user, profile, unreadNotifications, logout } = useAuth();
+  const { user, profile, unreadNotifications, logout, updateUnreadNotifications } = useAuth();
   const [isNotifOpen, setIsNotifOpen] = useState(false);
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
   const [isMoreMenuOpen, setIsMoreMenuOpen] = useState(false);
@@ -95,7 +95,7 @@ export const Navbar: React.FC<NavbarProps> = ({
     { path: '/practice/flashcards', label: 'Flashcards SRS', desc: 'Lặp lại ngắt quãng & phát âm IPA chuẩn', icon: Layers },
     { path: '/practice/grammar', label: 'Ngữ pháp 38 chuyên đề', desc: 'Trọng tâm đề thi, công thức & phân tích bẫy', icon: Sparkles },
     { path: '/learning-path', label: 'Lộ trình học AI', desc: 'Kế hoạch học cá nhân hóa theo mục tiêu', icon: Layers },
-    { path: '/ai-tutor', label: 'Gia sư AI cá nhân hóa', desc: 'Hỏi đáp bài tập, ngữ pháp & giải thích Socratic 1-1', icon: Bot },
+    { path: '/ai-tutor', label: 'Gia sư AI', desc: 'Hỏi đáp bài tập, ngữ pháp & giải thích Socratic 1-1', icon: Bot },
     { path: '/placement-test', label: 'Đánh giá năng lực', desc: 'Kiểm tra trình độ nhanh và gợi ý lộ trình', icon: GraduationCap },
     { path: '/dashboard', label: 'Tổng quan cá nhân', desc: 'Dashboard theo dõi tiến độ và mục tiêu học', icon: Compass },
     { path: '/statistics', label: 'Thống kê & Phân tích', desc: 'Biểu đồ phân tích độ chính xác và lịch sử', icon: BarChart3 },
@@ -169,7 +169,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 </button>
 
                 {isMoreMenuOpen && (
-                  <div className="absolute right-0 mt-2 w-72 bg-white rounded-2xl shadow-xl border border-slate-200/90 py-2 z-50 animate-in fade-in zoom-in-95 duration-100 divide-y divide-slate-100">
+                  <div className="absolute right-0 mt-2 w-72 bg-white rounded-xl shadow-xl border border-slate-200/90 py-2 z-50 animate-in fade-in zoom-in-95 duration-100 divide-y divide-slate-100">
                     <div className="px-3 py-1.5 text-[10px] font-bold text-slate-400 uppercase tracking-wider">
                       Công cụ & Lộ trình mở rộng
                     </div>
@@ -227,7 +227,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               <button
                 type="button"
                 onClick={() => onNavigate('/payment')}
-                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-black rounded-xl border border-amber-400 bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-500 hover:to-amber-600 text-slate-950 shadow-xs hover:shadow-md transition-all cursor-pointer"
+                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-black rounded-lg border border-amber-400 bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-500 hover:to-amber-600 text-slate-950 shadow-xs hover:shadow-md transition-all cursor-pointer"
                 title="Mua gói VIP - Mở khóa 100% đề thi & gia sư AI"
               >
                 <Crown className="w-3.5 h-3.5 fill-slate-950 text-slate-950" />
@@ -247,7 +247,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             <button
               type="button"
               onClick={onOpenRBAC}
-              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-xl border border-amber-300/90 bg-gradient-to-r from-amber-50 to-amber-100/70 hover:from-amber-100 hover:to-amber-200/80 text-amber-900 shadow-2xs transition-all cursor-pointer"
+              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg border border-amber-300/90 bg-gradient-to-r from-amber-50 to-amber-100/70 hover:from-amber-100 hover:to-amber-200/80 text-amber-900 shadow-2xs transition-all cursor-pointer"
             >
               <Crown className="w-3.5 h-3.5 text-amber-600 fill-amber-600/30" />
               <span>Quyền lợi gói học</span>
@@ -276,7 +276,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 >
                   <Bell className="w-4 h-4" />
                   {unreadNotifications > 0 && (
-                    <span className="absolute top-1 right-1 px-1.5 py-0.2 bg-rose-500 text-white text-[9px] font-black rounded-full min-w-4 text-center">
+                    <span className="absolute top-1 right-1 px-1.5 py-0.2 bg-rose-500 text-white text-[9px] font-black rounded-md min-w-4 text-center">
                       {unreadNotifications}
                     </span>
                   )}
@@ -284,6 +284,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 <NotificationsDrawer
                   isOpen={isNotifOpen}
                   onClose={() => setIsNotifOpen(false)}
+                  onUnreadCountChange={updateUnreadNotifications}
                   onNavigate={onNavigate}
                 />
               </div>
@@ -305,7 +306,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 <button
                   type="button"
                   onClick={() => setIsUserMenuOpen(!isUserMenuOpen)}
-                  className="flex items-center gap-2 pl-2 pr-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 rounded-xl transition-colors cursor-pointer border border-slate-200/80"
+                  className="flex items-center gap-2 pl-2 pr-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer border border-slate-200/80"
                 >
                   {user.avatar_url ? (
                     <img
@@ -314,7 +315,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                       className="w-6 h-6 rounded-full object-cover ring-1 ring-blue-500/20"
                     />
                   ) : (
-                    <div className="w-6 h-6 rounded-full bg-blue-600 text-white flex items-center justify-center font-bold text-xs">
+                    <div className="w-6 h-6 rounded-md bg-[#1E3A8A] text-white flex items-center justify-center font-bold text-xs">
                       {user.full_name ? user.full_name[0].toUpperCase() : 'U'}
                     </div>
                   )}
@@ -334,7 +335,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 </button>
 
                 {isUserMenuOpen && (
-                  <div className="absolute right-0 mt-2 w-56 bg-white rounded-2xl shadow-xl border border-slate-200/90 py-1.5 z-50 animate-in fade-in zoom-in-95 duration-100 text-xs">
+                  <div className="absolute right-0 mt-2 w-56 bg-white rounded-xl shadow-xl border border-slate-200/90 py-1.5 z-50 animate-in fade-in zoom-in-95 duration-100 text-xs">
                     <div className="px-4 py-2 border-b border-slate-100">
                       <div className="font-bold text-slate-900 truncate">{user.full_name}</div>
                       <div className="text-[11px] text-slate-400 truncate">{user.email}</div>
@@ -407,8 +408,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                         type="button"
                         onClick={() => {
                           setIsUserMenuOpen(false);
-                          logout();
-                          onNavigate('/');
+                          logout(() => onNavigate('/'));
                         }}
                         className="w-full text-left px-4 py-2 text-rose-600 hover:bg-rose-50 flex items-center gap-2 cursor-pointer font-medium"
                       >
@@ -431,7 +431,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 <button
                   type="button"
                   onClick={() => onOpenAuth('register')}
-                  className="px-3.5 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg shadow-xs transition-colors cursor-pointer"
+                  className="px-3.5 py-1.5 text-xs font-semibold text-white bg-[#1E3A8A] hover:bg-[#172554] rounded-lg shadow-xs transition-colors cursor-pointer"
                 >
                   Bắt đầu ngay
                 </button>
@@ -456,16 +456,16 @@ export const Navbar: React.FC<NavbarProps> = ({
         <div className="lg:hidden border-t border-slate-200 bg-white px-4 pt-3 pb-6 space-y-4 shadow-xl max-h-[85vh] overflow-y-auto animate-in slide-in-from-top-2 duration-150">
           {/* User Profile Card on Mobile */}
           {user ? (
-            <div className="p-3.5 bg-slate-50 border border-slate-200/90 rounded-2xl space-y-3">
+            <div className="p-3.5 bg-slate-50 border border-slate-200/90 rounded-lg space-y-3">
               <div className="flex items-center gap-3">
                 {user.avatar_url ? (
                   <img
                     src={user.avatar_url}
                     alt={user.full_name}
-                    className="w-11 h-11 rounded-2xl object-cover ring-2 ring-blue-500/20"
+                    className="w-11 h-11 rounded-lg object-cover ring-2 ring-blue-500/20"
                   />
                 ) : (
-                  <div className="w-11 h-11 rounded-2xl bg-blue-600 text-white flex items-center justify-center font-bold text-sm shadow-xs">
+                  <div className="w-11 h-11 rounded-lg bg-[#1E3A8A] text-white flex items-center justify-center font-bold text-sm shadow-xs">
                     {user.full_name ? user.full_name[0].toUpperCase() : 'U'}
                   </div>
                 )}
@@ -497,7 +497,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     setIsMobileMenuOpen(false);
                     onNavigate('/dashboard');
                   }}
-                  className="px-3 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-slate-800 font-semibold flex items-center gap-1.5 cursor-pointer min-h-[44px]"
+                  className="px-3 py-2 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-slate-800 font-semibold flex items-center gap-1.5 cursor-pointer min-h-[44px]"
                 >
                   <Compass className="w-4 h-4 text-blue-600 shrink-0" />
                   <span>Tổng quan</span>
@@ -508,7 +508,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     setIsMobileMenuOpen(false);
                     onNavigate('/statistics');
                   }}
-                  className="px-3 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-slate-800 font-semibold flex items-center gap-1.5 cursor-pointer min-h-[44px]"
+                  className="px-3 py-2 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-slate-800 font-semibold flex items-center gap-1.5 cursor-pointer min-h-[44px]"
                 >
                   <BarChart3 className="w-4 h-4 text-blue-600 shrink-0" />
                   <span>Thống kê</span>
@@ -520,7 +520,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                       setIsMobileMenuOpen(false);
                       onNavigate('/admin');
                     }}
-                    className="col-span-2 px-3 py-2 rounded-xl bg-slate-900 text-amber-300 font-bold flex items-center justify-center gap-1.5 cursor-pointer min-h-[44px]"
+                    className="col-span-2 px-3 py-2 rounded-lg bg-slate-900 text-amber-300 font-bold flex items-center justify-center gap-1.5 cursor-pointer min-h-[44px]"
                   >
                     <Shield className="w-4 h-4 text-amber-400 shrink-0" />
                     <span>Cổng Quản trị Admin</span>
@@ -530,10 +530,9 @@ export const Navbar: React.FC<NavbarProps> = ({
                   type="button"
                   onClick={() => {
                     setIsMobileMenuOpen(false);
-                    logout();
-                    onNavigate('/');
+                    logout(() => onNavigate('/'));
                   }}
-                  className="col-span-2 px-3 py-2 rounded-xl bg-rose-50 border border-rose-200/80 text-rose-600 hover:bg-rose-100 font-semibold flex items-center justify-center gap-1.5 cursor-pointer min-h-[44px]"
+                  className="col-span-2 px-3 py-2 rounded-lg bg-rose-50 border border-rose-200/80 text-rose-600 hover:bg-rose-100 font-semibold flex items-center justify-center gap-1.5 cursor-pointer min-h-[44px]"
                 >
                   <LogOut className="w-4 h-4 shrink-0" />
                   <span>Đăng xuất tài khoản</span>
@@ -541,7 +540,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               </div>
             </div>
           ) : (
-            <div className="p-3.5 bg-blue-50/70 border border-blue-200/80 rounded-2xl space-y-2.5">
+            <div className="p-3.5 bg-blue-50/70 border border-blue-200/80 rounded-lg space-y-2.5">
               <div className="text-xs font-bold text-slate-800">Chào mừng bạn đến với TOEIC Ra Trường</div>
               <div className="grid grid-cols-2 gap-2">
                 <button
@@ -550,7 +549,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     setIsMobileMenuOpen(false);
                     onOpenAuth('login');
                   }}
-                  className="px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-800 text-xs font-bold hover:bg-slate-50 transition-colors cursor-pointer min-h-[44px] flex items-center justify-center"
+                  className="px-3 py-2.5 rounded-lg border border-slate-300 bg-white text-slate-800 text-xs font-bold hover:bg-slate-50 transition-colors cursor-pointer min-h-[44px] flex items-center justify-center"
                 >
                   Đăng nhập
                 </button>
@@ -560,7 +559,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     setIsMobileMenuOpen(false);
                     onOpenAuth('register');
                   }}
-                  className="px-3 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition-colors cursor-pointer min-h-[44px] flex items-center justify-center shadow-xs"
+                  className="px-3 py-2.5 rounded-lg bg-[#1E3A8A] hover:bg-[#172554] text-white text-xs font-bold transition-colors cursor-pointer min-h-[44px] flex items-center justify-center shadow-xs"
                 >
                   Bắt đầu ngay
                 </button>
@@ -575,7 +574,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               setIsMobileMenuOpen(false);
               onOpenSettings?.();
             }}
-            className="w-full text-left p-3 rounded-2xl border border-slate-200/90 bg-slate-50/70 hover:bg-slate-100 flex items-center justify-between text-xs font-bold text-slate-800 transition-colors cursor-pointer"
+            className="w-full text-left p-3 rounded-lg border border-slate-200/90 bg-slate-50/70 hover:bg-slate-100 flex items-center justify-between text-xs font-bold text-slate-800 transition-colors cursor-pointer"
           >
             <div className="flex items-center gap-2.5">
               <div className="w-8 h-8 rounded-xl bg-blue-100 text-[#1E4E9E] flex items-center justify-center">
@@ -589,7 +588,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           </button>
 
           {/* VIP Upgrade Banner in Mobile */}
-          <div className="p-3 bg-gradient-to-r from-amber-500/10 via-amber-400/10 to-transparent border border-amber-200/80 rounded-2xl flex items-center justify-between gap-3">
+          <div className="p-3 bg-gradient-to-r from-amber-500/10 via-amber-400/10 to-transparent border border-amber-200/80 rounded-lg flex items-center justify-between gap-3">
             <div className="flex items-center gap-2 min-w-0">
               <div className="w-8 h-8 rounded-xl bg-amber-500 text-white flex items-center justify-center font-bold shrink-0 shadow-xs">
                 <Crown className="w-4 h-4 fill-white/20" />
@@ -606,7 +605,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                   setIsMobileMenuOpen(false);
                   onNavigate('/payment');
                 }}
-                className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-slate-950 text-xs font-black transition-colors shadow-xs cursor-pointer"
+                className="px-3 py-1.5 rounded-lg bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-slate-950 text-xs font-black transition-colors shadow-xs cursor-pointer"
               >
                 Nâng cấp VIP
               </button>
@@ -616,7 +615,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                   setIsMobileMenuOpen(false);
                   onOpenRBAC?.();
                 }}
-                className="px-2.5 py-1.5 rounded-xl border border-slate-300 text-slate-700 hover:bg-slate-100 text-xs font-bold transition-colors cursor-pointer"
+                className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-100 text-xs font-bold transition-colors cursor-pointer"
               >
                 Chi tiết
               </button>
@@ -640,7 +639,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                       handleNavClick(item.path);
                       setIsMobileMenuOpen(false);
                     }}
-                    className={`w-full text-left px-3 py-2.5 min-h-[44px] rounded-xl text-xs font-semibold flex items-center gap-2 cursor-pointer transition-colors ${
+                    className={`w-full text-left px-3 py-2.5 min-h-[44px] rounded-lg text-xs font-semibold flex items-center gap-2 cursor-pointer transition-colors ${
                       isActive
                         ? 'bg-blue-50 text-blue-600 font-bold border border-blue-200/60'
                         : 'text-slate-700 hover:bg-slate-50 border border-transparent'
@@ -670,7 +669,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                       handleNavClick(sub.path);
                       setIsMobileMenuOpen(false);
                     }}
-                    className="w-full text-left px-3 py-2.5 min-h-[44px] rounded-xl text-xs font-medium text-slate-700 hover:bg-slate-50 flex items-center gap-2.5 cursor-pointer transition-colors"
+                    className="w-full text-left px-3 py-2.5 min-h-[44px] rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-50 flex items-center gap-2.5 cursor-pointer transition-colors"
                   >
                     <SubIcon className="w-4 h-4 text-slate-400 shrink-0" />
                     <span className="truncate">{sub.label}</span>

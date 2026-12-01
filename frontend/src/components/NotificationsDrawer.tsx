@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { Bell, CheckCheck, X, Sparkles, BookOpen, Clock, Award } from 'lucide-react';
 import { api } from '../services/api';
+import { getAuthToken, readSessionRevision } from '../services/apiRequest';
 import { NotificationItem } from '../types';
 import { formatDisplayDateTime } from '../utils/time';
 
@@ -8,16 +9,26 @@ interface NotificationsDrawerProps {
   isOpen: boolean;
   onClose: () => void;
   onNavigate: (path: string) => void;
+  onUnreadCountChange?: (count: number) => void;
 }
 
-export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({ isOpen, onClose, onNavigate }) => {
+export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({ isOpen, onClose, onNavigate, onUnreadCountChange }) => {
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const readRevision = useRef(0);
 
-  const fetchNotifs = async () => {
+  const fetchNotifs = async (isCurrent: () => boolean) => {
+    const revision = readRevision.current;
+    const token = getAuthToken();
+    const session = readSessionRevision();
+    const canUpdate = () => isCurrent() && revision === readRevision.current
+      && token === getAuthToken() && session === readSessionRevision();
     try {
       const data = await api.getNotifications();
+      if (!canUpdate()) return;
       setNotifications(data.notifications || []);
+      if (typeof data.unread_count === 'number') onUnreadCountChange?.(data.unread_count);
     } catch {
+      if (!canUpdate()) return;
       // Fallback
       setNotifications([
         {
@@ -49,9 +60,10 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({ isOpen
   };
 
   useEffect(() => {
-    if (isOpen) {
-      fetchNotifs();
-    }
+    if (!isOpen) return;
+    let active = true;
+    void fetchNotifs(() => active);
+    return () => { active = false; };
   }, [isOpen]);
 
   const drawerRef = useRef<HTMLDivElement>(null);
@@ -61,7 +73,7 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({ isOpen
     const handleClickOutside = (e: MouseEvent) => {
       if (drawerRef.current && !drawerRef.current.contains(e.target as Node)) {
         const target = e.target as HTMLElement;
-        if (!target.closest('button[title="Th?ng b?o h?c t?p"]')) {
+        if (!target.closest('button[title="Thông báo học tập"]') && !target.closest('button[title*="Thông báo"]')) {
           onClose();
         }
       }
@@ -78,9 +90,14 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({ isOpen
   }, [isOpen, onClose]);
 
   const markAllRead = async () => {
+    const token = getAuthToken();
+    const session = readSessionRevision();
     try {
       await api.markAllNotificationsRead();
+      if (token !== getAuthToken() || session !== readSessionRevision()) return;
+      readRevision.current += 1;
       setNotifications((prev) => prev.map((n) => ({ ...n, is_read: true })));
+      onUnreadCountChange?.(0);
     } catch {}
   };
 
@@ -100,12 +117,12 @@ export const NotificationsDrawer: React.FC<NotificationsDrawerProps> = ({ isOpen
   };
 
   return (
-    <div ref={drawerRef} className="absolute right-0 top-14 w-80 sm:w-96 bg-white border border-slate-200 rounded-2xl shadow-xl z-50 overflow-hidden animate-in fade-in slide-in-from-top-2 duration-200">
+    <div ref={drawerRef} className="absolute right-0 top-14 w-80 sm:w-96 bg-white dark:bg-[#131C31] border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl z-50 overflow-hidden animate-surface-enter">
       <div className="p-3.5 px-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
         <div className="flex items-center gap-2">
           <Bell className="w-4 h-4 text-blue-600" />
           <span className="font-semibold text-slate-800 text-sm">Thông báo học tập</span>
-          <span className="text-xs bg-blue-100 text-blue-700 font-bold px-1.5 py-0.5 rounded-full">
+          <span className="text-xs bg-blue-100 text-blue-700 font-bold px-1.5 py-0.5 rounded-md">
             {notifications.filter((n) => !n.is_read).length}
           </span>
         </div>

@@ -1,16 +1,24 @@
 import os
 import json
-import httpx
+from pathlib import Path
 from datetime import datetime, timedelta
 from database import engine, SessionLocal, Base
 import models
 from auth import hash_password
 from personalization_engine import generate_default_roadmap
+from timezone_utils import utc_now
 
-SUPABASE_URL = "https://odlnhfaygiotcyehuysw.supabase.co/rest/v1"
-SUPABASE_KEY = "sb_publishable_4Gim-4AGEqRCeNXSVp8Xzw_P3_Lz8CB"
+WEB_READY_DIR = Path(__file__).resolve().parent.parent / "data" / "data" / "web_ready"
+
+def _resolve_seed_password(env_var: str) -> str:
+    import secrets
+    return (os.getenv(env_var) or "").strip() or secrets.token_urlsafe(16)
+
 
 def seed_all():
+    env_name = (os.getenv("ENVIRONMENT") or "development").strip().lower()
+    if env_name in ("production", "prod", "staging") and (os.getenv("ALLOW_SEED_IN_PROD") or "").strip().lower() != "true":
+        raise RuntimeError("seed_all() is disabled in production/staging unless ALLOW_SEED_IN_PROD=true.")
     print("Creating all tables in platform.db...")
     Base.metadata.create_all(bind=engine)
     db = SessionLocal()
@@ -18,11 +26,12 @@ def seed_all():
     # 1. Create or ensure Demo Student and Admin Users
     student = db.query(models.User).filter(models.User.email == "student@toeicai.vn").first()
     if not student:
+        student_pwd = _resolve_seed_password("SEED_STUDENT_PASSWORD")
         student = models.User(
             email="student@toeicai.vn",
-            password_hash=hash_password("password123"),
+            password_hash=hash_password(student_pwd),
             full_name="Trần Quang Trường",
-            avatar_url="https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150",
+            avatar_url="",
             role="student"
         )
         db.add(student)
@@ -140,14 +149,14 @@ def seed_all():
                 unlocked=unlocked,
                 progress=prog,
                 max_progress=max_p,
-                unlocked_at=datetime.utcnow() if unlocked else None
+                unlocked_at=utc_now() if unlocked else None
             ))
 
         # Add Community Posts
         post1 = models.CommunityPost(
             user_id=student.id,
             author_name="Trần Quang Trường",
-            author_avatar="https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150",
+            author_avatar="",
             title="Kinh nghiệm tự luyện Part 3 & 4 tăng 120 điểm trong 1 tháng",
             content="Mọi người ơi, trước đây mình rất sợ Part 3 vì nghe không kịp. Bí quyết lớn nhất của mình là luôn đọc trước 3 câu hỏi và các từ khóa chính trước khi audio phát. Ai còn mẹo hay cùng chia sẻ nhé!",
             category="Mẹo thi",
@@ -161,40 +170,42 @@ def seed_all():
             post_id=post1.id,
             user_id=student.id,
             author_name="Linh Đan (TOEIC 850)",
-            author_avatar="https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=150",
+            author_avatar="",
             content="Chuẩn luôn bạn ơi! Thêm nữa là nếu câu nào lỡ không nghe được thì bỏ qua ngay để đọc câu tiếp, đừng phân vân mất nhịp!"
         ))
         db.add(models.PostComment(
             post_id=post1.id,
             user_id=student.id,
             author_name="Hoàng Nam",
-            author_avatar="https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150",
+            author_avatar="",
             content="Cảm ơn bạn đã chia sẻ, mình áp dụng thấy cải thiện rõ rệt!"
         ))
 
         db.commit()
-        print("Demo student created successfully.")
+        print("Seed account created: student")
 
     admin = db.query(models.User).filter(models.User.email == "admin@toeicai.vn").first()
     if not admin:
+        admin_pwd = _resolve_seed_password("SEED_ADMIN_PASSWORD")
         admin = models.User(
             email="admin@toeicai.vn",
-            password_hash=hash_password("admin123"),
+            password_hash=hash_password(admin_pwd),
             full_name="Quản trị viên Hệ thống",
-            avatar_url="https://images.unsplash.com/photo-1472099645785-5658abf4ff4e?w=150",
+            avatar_url="",
             role="admin"
         )
         db.add(admin)
         db.commit()
-        print("Admin user created successfully.")
+        print("Seed account created: admin")
 
     vip = db.query(models.User).filter(models.User.email == "vip@toeicai.vn").first()
     if not vip:
+        vip_pwd = _resolve_seed_password("SEED_VIP_PASSWORD")
         vip = models.User(
             email="vip@toeicai.vn",
-            password_hash=hash_password("vip123"),
-            full_name="Nguyễn Hoàng Nam (VIP 👑)",
-            avatar_url="https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150",
+            password_hash=hash_password(vip_pwd),
+            full_name="Nguyễn Hoàng Nam",
+            avatar_url="",
             role="vip"
         )
         db.add(vip)
@@ -212,181 +223,84 @@ def seed_all():
         )
         db.add(vip_profile)
         db.commit()
-        print("VIP user created successfully.")
+        print("Seed account created: vip")
 
-    # 2. Pull & Cache Real Questions from Supabase if table is empty
+    # 2. Load & Cache Questions from local web_ready mock_tests if table is empty
     q_count = db.query(models.CachedQuestion).count()
     print(f"Current cached questions: {q_count}")
     if q_count < 50:
-        print("Fetching authentic TOEIC questions from Supabase...")
-        try:
-            headers = {"apikey": SUPABASE_KEY}
-            with httpx.Client(headers=headers, timeout=40) as client:
-                r = client.get(f"{SUPABASE_URL}/mock_test_questions?limit=250&order=question_number.asc")
-                if r.status_code in [200, 206]:
-                    items = r.json()
-                    print(f"Fetched {len(items)} questions from Supabase.")
-                    for q in items:
-                        transcript = None
-                        mirror = q.get("mirror_profile") or {}
-                        media = mirror.get("media") or {}
-                        rendered_turns = media.get("rendered_turns") or []
-                        if rendered_turns:
-                            transcript = "\n".join([f"{t.get('speaker', '')}: {t.get('text', '')}" for t in rendered_turns])
-
+        mock_dir = WEB_READY_DIR / "mock_tests"
+        if mock_dir.is_dir():
+            loaded_q = 0
+            for test_file in sorted(mock_dir.glob("*.json"))[:2]:
+                try:
+                    pkg = json.loads(test_file.read_text(encoding="utf-8"))
+                    for q in pkg.get("questions", [])[:200]:
+                        part_num = q.get("part", 1)
+                        opts = q.get("options") or {}
                         cached_q = models.CachedQuestion(
-                            id=q.get("id"),
-                            test_id=q.get("test_id"),
+                            id=q.get("id") or f"{test_file.stem}_{q.get('question_number', 1)}",
+                            test_id=test_file.stem,
                             passage_id=q.get("passage_id"),
-                            part=q.get("part", 1),
-                            section=q.get("section", "listening"),
+                            part=part_num,
+                            section="listening" if part_num <= 4 else "reading",
                             question_number=q.get("question_number", 1),
-                            question_text=q.get("question_text") or f"Question {q.get('question_number')}",
-                            option_a=q.get("option_a") or "Option A",
-                            option_b=q.get("option_b") or "Option B",
-                            option_c=q.get("option_c") or "Option C",
-                            option_d=q.get("option_d") or "Option D",
+                            question_text=q.get("question_text") or f"Question {q.get('question_number', 1)}",
+                            option_a=opts.get("A") or q.get("option_a") or "",
+                            option_b=opts.get("B") or q.get("option_b") or "",
+                            option_c=opts.get("C") or q.get("option_c") or "",
+                            option_d=opts.get("D") or q.get("option_d") or "",
                             correct_answer=q.get("correct_answer") or "A",
-                            explanation_vi=q.get("explanation_vi") or q.get("dich_nghia") or "Giải thích chi tiết từ chuyên gia TOEIC.",
+                            explanation_vi=q.get("explanation_vi") or q.get("explanation") or q.get("dich_nghia") or f"Đáp án đúng là {q.get('correct_answer') or 'A'}.",
                             explanation_en=q.get("explanation_en") or "",
-                            audio_url=q.get("audio_url"),
-                            image_url=q.get("image_url"),
+                            audio_url=q.get("local_audio") or q.get("audio_url"),
+                            image_url=q.get("local_image") or q.get("image_url"),
                             passage_text=q.get("passage_text"),
-                            transcript=transcript,
+                            transcript=q.get("transcript"),
                             difficulty_level=q.get("difficulty_level", 2),
-                            topic=mirror.get("topic") or "General Business"
+                            topic=q.get("topic") or "General Business",
                         )
                         db.merge(cached_q)
-                    db.commit()
-                    print("Questions cached successfully.")
-        except Exception as e:
-            print(f"Error fetching questions: {e}")
+                        loaded_q += 1
+                except Exception as exc:
+                    print(f"Skipped local test seed {test_file.name}: {exc}")
+            if loaded_q:
+                db.commit()
+                print(f"Cached {loaded_q} questions from local dataset.")
 
-    # 3. Pull & Cache Passages
-    p_count = db.query(models.CachedPassage).count()
-    if p_count < 10:
-        print("Fetching authentic passages from Supabase...")
-        try:
-            headers = {"apikey": SUPABASE_KEY}
-            with httpx.Client(headers=headers, timeout=40) as client:
-                r = client.get(f"{SUPABASE_URL}/mock_test_passages?limit=50")
-                if r.status_code in [200, 206]:
-                    items = r.json()
-                    for p in items:
-                        cached_p = models.CachedPassage(
-                            id=p.get("id"),
-                            test_id=p.get("test_id"),
-                            part=p.get("part", 7),
-                            passage_type=p.get("passage_type"),
-                            passage_text=p.get("passage_text"),
-                            transcript=p.get("transcript"),
-                            audio_url=p.get("audio_url"),
-                            image_url=p.get("image_url")
-                        )
-                        db.merge(cached_p)
-                    db.commit()
-                    print(f"Passages cached: {len(items)}")
-        except Exception as e:
-            print(f"Error fetching passages: {e}")
-
-    # 4. Pull & Cache Vocabulary
+    # 3. Load & Cache Vocabulary from local vocabulary_bank.json if empty
     v_count = db.query(models.CachedVocab).count()
     print(f"Current cached vocabulary: {v_count}")
     if v_count < 50:
-        print("Fetching authentic vocabulary from Supabase...")
-        try:
-            headers = {"apikey": SUPABASE_KEY}
-            with httpx.Client(headers=headers, timeout=40) as client:
-                r = client.get(f"{SUPABASE_URL}/vocabulary_words?limit=300")
-                if r.status_code in [200, 206]:
-                    items = r.json()
-                    for v in items:
-                        meanings = v.get("meanings") or [{}]
-                        m0 = meanings[0] if meanings else {}
-                        phrases = v.get("phrases") or []
-
-                        cached_v = models.CachedVocab(
-                            id=v.get("id"),
-                            word=v.get("word"),
-                            ipa=v.get("ipa") or "",
-                            meaning=m0.get("meaning") or "Ý nghĩa từ vựng",
-                            part_of_speech=m0.get("part_of_speech") or "noun",
-                            example=m0.get("example") or "",
-                            example_vi=m0.get("example_vi") or "",
-                            toeic_tip=m0.get("toeic_tip") or "Lưu ý cấu trúc và ngữ cảnh trong đề thi TOEIC.",
-                            level="TOEIC 650" if v.get("difficulty_level", 1) >= 2 else "TOEIC 500",
-                            category="Office" if "office" in (m0.get("meaning") or "").lower() else "Business",
-                            audio_us=v.get("audio_us") or "",
-                            audio_uk=v.get("audio_uk") or "",
-                            image_url=v.get("image_url") or "",
-                            synonyms_json=json.dumps(v.get("synonyms") or []),
-                            antonyms_json=json.dumps(m0.get("antonyms") or []),
-                            collocations_json=json.dumps([p.get("phrase") for p in phrases if p.get("phrase")])
-                        )
-                        db.merge(cached_v)
-
-                    db.commit()
-                    print(f"Vocabulary cached: {len(items)}")
-
-                    # Seed initial student flashcards
-                    student = db.query(models.User).filter(models.User.email == "student@toeicai.vn").first()
-                    first_words = db.query(models.CachedVocab).limit(15).all()
-                    for idx, w in enumerate(first_words):
-                        db.add(models.UserFlashcard(
-                            user_id=student.id,
-                            word_id=w.id,
-                            word=w.word,
-                            ipa=w.ipa,
-                            meaning=w.meaning,
-                            part_of_speech=w.part_of_speech,
-                            example=w.example,
-                            audio_url=w.audio_us or w.audio_uk,
-                            srs_stage=2 if idx % 2 == 0 else 1,
-                            repetitions=idx,
-                            interval_days=idx + 1,
-                            next_review_at=datetime.utcnow() - timedelta(hours=idx) if idx < 8 else datetime.utcnow() + timedelta(days=2)
-                        ))
-                    db.commit()
-                    print("Initial flashcards created.")
-        except Exception as e:
-            print(f"Error fetching vocabulary: {e}")
-
-    # 5. Pull & Cache Grammar Topics
-    g_count = db.query(models.CachedGrammarTopic).count()
-    print(f"Current cached grammar topics: {g_count}")
-    if g_count < 10:
-        print("Fetching authentic grammar topics from Supabase...")
-        try:
-            headers = {"apikey": SUPABASE_KEY}
-            with httpx.Client(headers=headers, timeout=40) as client:
-                r = client.get(f"{SUPABASE_URL}/grammar_topics?limit=50")
-                if r.status_code in [200, 206]:
-                    items = r.json()
-                    for g in items:
-                        theory = f"<h3>{g.get('title_vi')} ({g.get('title_en')})</h3><p>{g.get('description_vi') or g.get('description_en') or ''}</p>"
-                        cached_g = models.CachedGrammarTopic(
-                            id=g.get("id"),
-                            title_en=g.get("title_en"),
-                            title_vi=g.get("title_vi"),
-                            description_en=g.get("description_en") or "",
-                            description_vi=g.get("description_vi") or "",
-                            category="Grammar",
-                            theory_html=theory,
-                            formula="S + V + O / Noun + Adj",
-                            examples_json=json.dumps([
-                                {"en": "The manager approved the financial budget.", "vi": "Người quản lý đã phê duyệt ngân sách tài chính."},
-                                {"en": "Ms. Watson submitted the quarterly report promptly.", "vi": "Bà Watson đã nộp báo cáo quý một cách nhanh chóng."}
-                            ]),
-                            tips_json=json.dumps([
-                                "Chú ý nhận diện các đuôi từ đặc biệt (-al, -ive) có thể là danh từ.",
-                                "Sau giới từ luôn là Danh từ, Cụm danh từ hoặc V-ing."
-                            ])
-                        )
-                        db.merge(cached_g)
-                    db.commit()
-                    print(f"Grammar topics cached: {len(items)}")
-        except Exception as e:
-            print(f"Error fetching grammar topics: {e}")
+        vocab_file = WEB_READY_DIR / "vocabulary_bank.json"
+        if vocab_file.is_file():
+            try:
+                raw_vocab = json.loads(vocab_file.read_text(encoding="utf-8"))
+                items = raw_vocab if isinstance(raw_vocab, list) else raw_vocab.get("words", [])
+                for idx, v in enumerate(items[:300]):
+                    cached_v = models.CachedVocab(
+                        id=v.get("id") or f"local_v_{idx}",
+                        word=v.get("word") or "",
+                        ipa=v.get("ipa") or "",
+                        meaning=v.get("meaning") or "",
+                        part_of_speech=v.get("part_of_speech") or "noun",
+                        example=v.get("example") or "",
+                        example_vi=v.get("example_vi") or "",
+                        toeic_tip=v.get("toeic_tip") or "",
+                        level=v.get("level") or "TOEIC 500",
+                        category=v.get("category") or "Business",
+                        audio_us=v.get("audio_us") or "",
+                        audio_uk=v.get("audio_uk") or "",
+                        image_url=v.get("image_url") or "",
+                        synonyms_json=json.dumps(v.get("synonyms") or []),
+                        antonyms_json=json.dumps(v.get("antonyms") or []),
+                        collocations_json=json.dumps(v.get("collocations") or []),
+                    )
+                    db.merge(cached_v)
+                db.commit()
+                print("Vocabulary cached from local dataset.")
+            except Exception as exc:
+                print(f"Error loading local vocabulary: {exc}")
 
     # 6. Seed AI Review Questions
     ai_q_count = db.query(models.AIReviewQuestion).count()

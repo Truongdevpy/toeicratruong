@@ -1,5 +1,10 @@
+import { notifyStudyAudioPlay } from '../utils/studyAudioSignal';
+import { PlaybackSpeedControl } from './PlaybackSpeedControl';
+import { normalizePlaybackSpeed, MIN_PLAYBACK_SPEED } from '../utils/playbackSpeed';
+import { backendAssetUrl } from '../services/backendUrl';
 import { MorphPlayPause, MorphVolume } from './MorphIcon';
 import React, { useState, useRef, useEffect, useCallback } from 'react';
+import { useSettings } from '../context/SettingsContext';
 import {
   RotateCcw,
   AlertCircle,
@@ -15,6 +20,7 @@ export interface AudioPlayerProps {
   title?: string;
   autoPlay?: boolean;
   compact?: boolean;
+  skipIntroSeconds?: number;
   enableKeyboardShortcuts?: boolean;
   onEnded?: () => void;
   onTimeUpdate?: (currentTime: number, duration: number) => void;
@@ -26,6 +32,7 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
   title,
   autoPlay = false,
   compact = false,
+  skipIntroSeconds = 1.2,
   enableKeyboardShortcuts = true,
   onEnded,
   onTimeUpdate,
@@ -33,14 +40,60 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
 }) => {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
-
   const [isPlaying, setIsPlaying] = useState(false);
+
+  // Prevent overlapping audio: pause this audio if another audio starts playing
+  useEffect(() => {
+    const onOtherPlay = (e: any) => {
+      if (audioRef.current && e.detail?.id !== audioRef.current && !audioRef.current.paused) {
+        audioRef.current.pause();
+        setIsPlaying(false);
+      }
+    };
+    window.addEventListener('toeic-audio-play', onOtherPlay);
+    return () => window.removeEventListener('toeic-audio-play', onOtherPlay);
+  }, []);
   const [isLoading, setIsLoading] = useState(false);
   const [hasError, setHasError] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+  const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
-  const [playbackRate, setPlaybackRate] = useState(1.0);
+  const { settings, setPlaybackSpeed: setGlobalPlaybackSpeed } = useSettings();
+  const [playbackRate, setPlaybackRate] = useState(normalizePlaybackSpeed(settings?.playbackSpeed, MIN_PLAYBACK_SPEED));
+  const skipIntroRef = useRef({
+    skipIntro: Boolean(settings?.skipIntro),
+    skipIntroSeconds,
+  });
+  useEffect(() => {
+    skipIntroRef.current = {
+      skipIntro: Boolean(settings?.skipIntro),
+      skipIntroSeconds,
+    };
+  }, [settings?.skipIntro, skipIntroSeconds]);
+
+  useEffect(() => {
+    if (settings?.playbackSpeed) {
+      setPlaybackRate(normalizePlaybackSpeed(settings.playbackSpeed, MIN_PLAYBACK_SPEED));
+      if (audioRef.current) {
+        audioRef.current.playbackRate = normalizePlaybackSpeed(settings.playbackSpeed, MIN_PLAYBACK_SPEED);
+      }
+    }
+  }, [settings?.playbackSpeed]);
+
+  useEffect(() => {
+    const onSpeed = (e: any) => {
+      const spd = normalizePlaybackSpeed(e.detail, MIN_PLAYBACK_SPEED);
+      if (typeof spd === 'number') {
+        setPlaybackRate(spd);
+        if (audioRef.current) {
+          audioRef.current.playbackRate = spd;
+        }
+      }
+    };
+    window.addEventListener('toeic-playback-speed-changed', onSpeed);
+    return () => window.removeEventListener('toeic-playback-speed-changed', onSpeed);
+  }, []);
   const [volume, setVolume] = useState<number>(() => {
     const saved = localStorage.getItem('toeic_audio_volume');
     return saved !== null ? parseFloat(saved) : 1.0;
@@ -56,10 +109,7 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
     if (clean.startsWith('http://') || clean.startsWith('https://')) {
       return clean;
     }
-    if (clean.startsWith('/')) {
-      return clean;
-    }
-    return `/${clean}`;
+    return backendAssetUrl(clean.startsWith('/') ? clean : `/${clean}`);
   }, [src]);
 
   // Sync volume with audio element
@@ -83,18 +133,27 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
 
     audio.load();
 
+    setAutoplayBlocked(false);
     if (autoPlay) {
       const playPromise = audio.play();
       if (playPromise !== undefined) {
         playPromise
-          .then(() => setIsPlaying(true))
+          .then(() => {
+            setIsPlaying(true);
+            setIsLoading(false);
+            setAutoplayBlocked(false);
+            window.dispatchEvent(new CustomEvent('toeic-audio-play', { detail: { id: audio } }));
+            notifyStudyAudioPlay('audio-player');
+          })
           .catch((err) => {
-            // Autoplay policy prevented playback, normal browser behavior
-            if (err.name !== 'NotAllowedError') {
+            setIsPlaying(false);
+            setIsLoading(false);
+            if (err.name === 'NotAllowedError') {
+              setAutoplayBlocked(true);
+            } else if (err.name !== 'AbortError') {
               setHasError(true);
               setErrorMessage('Không thể tự động phát âm thanh.');
             }
-            setIsPlaying(false);
           });
       }
     }
@@ -115,6 +174,13 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
     const handleLoadedMetadata = () => {
       setDuration(audio.duration || 0);
       setIsLoading(false);
+      const { skipIntro, skipIntroSeconds: skipSec } = skipIntroRef.current;
+      if (skipIntro && skipSec > 0 && audio.currentTime < skipSec) {
+        if ((audio.duration || 0) > skipSec + 2) {
+          audio.currentTime = skipSec;
+          setCurrentTime(skipSec);
+        }
+      }
     };
 
     const handleCanPlay = () => {
@@ -129,6 +195,7 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
     const handlePlaying = () => {
       setIsLoading(false);
       setIsPlaying(true);
+      notifyStudyAudioPlay('audio-player');
     };
 
     const handlePause = () => {
@@ -190,6 +257,8 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
         .then(() => {
           setIsPlaying(true);
           setIsLoading(false);
+          window.dispatchEvent(new CustomEvent('toeic-audio-play', { detail: { id: audio } }));
+            notifyStudyAudioPlay('audio-player');
         })
         .catch((err) => {
           setIsLoading(false);
@@ -207,6 +276,7 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
     if (!audio) return;
     audio.currentTime = 0;
     setCurrentTime(0);
+    notifyStudyAudioPlay('audio-player');
     audio.play().then(() => setIsPlaying(true)).catch(() => {});
   }, []);
 
@@ -265,9 +335,11 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
   };
 
   const handleSpeedChange = (rate: number) => {
-    setPlaybackRate(rate);
+    const validRate = normalizePlaybackSpeed(rate, MIN_PLAYBACK_SPEED);
+    setPlaybackRate(validRate);
+    setGlobalPlaybackSpeed(validRate);
     if (audioRef.current) {
-      audioRef.current.playbackRate = rate;
+      audioRef.current.playbackRate = validRate;
     }
   };
 
@@ -302,28 +374,46 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
     return (
       <div
         ref={containerRef}
-        className={`flex items-center gap-2.5 bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-2 shadow-2xs ${className}`}
+        className={`flex flex-wrap items-center gap-2.5 bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-2 shadow-2xs ${className}`}
       >
-        <audio ref={audioRef} src={resolvedSrc} preload="metadata" />
+        <audio
+          ref={audioRef}
+          src={resolvedSrc}
+          preload="metadata"
+          playsInline
+          onLoadedMetadata={() => {
+            if (audioRef.current) {
+              audioRef.current.playbackRate = playbackRate;
+              setDuration(audioRef.current.duration);
+            }
+          }}
+          onPlay={() => {
+            if (audioRef.current) {
+              audioRef.current.playbackRate = playbackRate;
+            }
+          }}
+        />
 
         <button
           type="button"
           onClick={togglePlay}
-          className="p-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white flex items-center justify-center transition-colors cursor-pointer shrink-0"
+          className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-lg bg-primary hover:bg-primary-pressed text-on-primary shadow-xs flex items-center justify-center transition-all cursor-pointer shrink-0 active:scale-95"
           title={isPlaying ? 'Tạm dừng (Space)' : 'Phát audio (Space)'}
+          aria-label={isPlaying ? 'Tạm dừng' : 'Phát audio'}
         >
           {isLoading ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            <Loader2 className="w-4 h-4 animate-spin" />
           ) : (
-            <MorphPlayPause isPlaying={isPlaying} size={14} className="fill-current" />
+            <MorphPlayPause isPlaying={isPlaying} size={18} className="fill-current" />
           )}
         </button>
 
         <button
           type="button"
           onClick={() => seekRelative(-5)}
-          className="p-1 text-slate-500 hover:text-slate-800 transition-colors cursor-pointer shrink-0"
+          className="min-w-[36px] min-h-[36px] flex items-center justify-center p-1.5 text-slate-500 hover:text-slate-800 rounded-lg transition-colors cursor-pointer shrink-0"
           title="Lùi 5s (←)"
+          aria-label="Tua lùi 5 giây"
         >
           <Rewind className="w-3.5 h-3.5" />
         </button>
@@ -339,7 +429,8 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
             step="0.1"
             value={currentTime}
             onChange={handleSeek}
-            className="flex-1 h-1.5 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-blue-600"
+            aria-label="Thanh tiến trình âm thanh"
+            className="flex-1 min-w-0 w-0 h-1.5 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-blue-600"
           />
           <span className="text-[10px] font-mono text-slate-400 min-w-[32px]">
             {formatTime(duration)}
@@ -349,8 +440,9 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
         <button
           type="button"
           onClick={() => seekRelative(5)}
-          className="p-1 text-slate-500 hover:text-slate-800 transition-colors cursor-pointer shrink-0"
+          className="min-w-[36px] min-h-[36px] flex items-center justify-center p-1.5 text-slate-500 hover:text-slate-800 rounded-lg transition-colors cursor-pointer shrink-0"
           title="Tiến 5s (→)"
+          aria-label="Tua tiến 5 giây"
         >
           <FastForward className="w-3.5 h-3.5" />
         </button>
@@ -358,8 +450,9 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
         <button
           type="button"
           onClick={replay}
-          className="p-1 text-slate-500 hover:text-slate-800 transition-colors cursor-pointer shrink-0"
+          className="min-w-[36px] min-h-[36px] flex items-center justify-center p-1.5 text-slate-500 hover:text-slate-800 rounded-lg transition-colors cursor-pointer shrink-0"
           title="Phát lại từ đầu (R)"
+          aria-label="Phát lại từ đầu"
         >
           <RotateCcw className="w-3.5 h-3.5" />
         </button>
@@ -367,8 +460,9 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
         <button
           type="button"
           onClick={toggleMute}
-          className="p-1 text-slate-500 hover:text-slate-800 transition-colors cursor-pointer shrink-0"
+          className="min-w-[36px] min-h-[36px] flex items-center justify-center p-1.5 text-slate-500 hover:text-slate-800 rounded-lg transition-colors cursor-pointer shrink-0"
           title={isMuted ? "Bật âm thanh" : "Tắt tiếng"}
+          aria-label={isMuted ? "Bật âm thanh" : "Tắt tiếng"}
         >
           <MorphVolume isMuted={isMuted} size={14} className={isMuted ? "text-rose-500" : ""} />
         </button>
@@ -384,20 +478,7 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
           </button>
         )}
 
-        <div className="flex items-center gap-0.5 border-l border-slate-200 pl-1.5 shrink-0">
-          {[0.75, 1.0, 1.25].map((rate) => (
-            <button
-              key={rate}
-              type="button"
-              onClick={() => handleSpeedChange(rate)}
-              className={`px-1 py-0.5 rounded text-[10px] font-bold ${
-                playbackRate === rate ? 'bg-blue-600 text-white' : 'text-slate-500 hover:bg-slate-200'
-              }`}
-            >
-              {rate}x
-            </button>
-          ))}
-        </div>
+        <PlaybackSpeedControl value={playbackRate} onChange={handleSpeedChange} />
       </div>
     );
   }
@@ -406,14 +487,30 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
   return (
     <div
       ref={containerRef}
-      className={`bg-white border border-slate-200/90 rounded-2xl p-4 my-3 shadow-xs space-y-3 transition-all ${className}`}
+      className={`bg-white border border-slate-200/90 rounded-xl p-4 my-3 shadow-xs space-y-3 transition-all ${className}`}
     >
-      <audio ref={audioRef} src={resolvedSrc} preload="metadata" />
+      <audio
+          ref={audioRef}
+          src={resolvedSrc}
+          preload="metadata"
+          playsInline
+          onLoadedMetadata={() => {
+            if (audioRef.current) {
+              audioRef.current.playbackRate = playbackRate;
+              setDuration(audioRef.current.duration);
+            }
+          }}
+          onPlay={() => {
+            if (audioRef.current) {
+              audioRef.current.playbackRate = playbackRate;
+            }
+          }}
+        />
 
       {/* Header Info Bar */}
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
-          <span className={`w-2 h-2 rounded-full ${isPlaying ? 'bg-emerald-500 animate-pulse' : 'bg-blue-600'}`} />
+          <span className={`w-2 h-2 rounded-full ${isPlaying ? 'bg-emerald-500 animate-pulse' : 'bg-[#1E3A8A]'}`} />
           <span className="text-xs font-bold text-slate-800 uppercase tracking-wider">
             {title || 'Audio bài nghe'}
           </span>
@@ -485,37 +582,83 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
         </div>
       )}
 
+      {/* Autoplay Blocked Banner */}
+      {autoplayBlocked && !isPlaying && (
+        <div className="bg-blue-50 border border-blue-200 text-blue-900 text-xs px-3.5 py-2.5 rounded-xl flex items-center justify-between animate-in fade-in">
+          <div className="flex items-center gap-2">
+            <span className="w-2 h-2 rounded-full bg-[#1E3A8A] animate-ping shrink-0" />
+            <span className="font-medium">Trình duyệt đã chặn tự phát âm thanh. Nhấn nút để nghe ngay.</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setAutoplayBlocked(false);
+              togglePlay();
+            }}
+            className="px-3 py-1 bg-[#1E3A8A] hover:bg-[#172554] text-white font-bold rounded-lg shadow-2xs flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+          >
+            <span>Phát âm thanh</span>
+          </button>
+        </div>
+      )}
+
       {/* Main Controls Row */}
       <div className="flex flex-col sm:flex-row sm:items-center gap-3">
         {/* Play/Pause & Replay Buttons */}
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
           <button
             type="button"
             onClick={togglePlay}
-            className="w-10 h-10 rounded-full bg-blue-600 hover:bg-blue-700 active:scale-95 text-white flex items-center justify-center transition-all shadow-sm cursor-pointer"
+            className="w-12 h-12 min-w-[48px] min-h-[48px] rounded-full bg-primary hover:bg-primary-pressed active:scale-95 text-on-primary flex items-center justify-center transition-all shadow-md cursor-pointer"
             title={isPlaying ? 'Tạm dừng (Space)' : 'Phát audio (Space)'}
+            aria-label={isPlaying ? 'Tạm dừng' : 'Phát audio'}
           >
             {isLoading ? (
               <Loader2 className="w-5 h-5 animate-spin" />
             ) : (
-              <MorphPlayPause isPlaying={isPlaying} size={20} className="fill-current" />
+              <MorphPlayPause isPlaying={isPlaying} size={22} className="fill-current" />
             )}
           </button>
 
           <button
             type="button"
             onClick={() => seekRelative(-5)}
-            className="p-2 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+            className="min-w-[40px] min-h-[40px] flex items-center justify-center p-2 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
             title="Tua lùi 5 giây (←)"
+            aria-label="Tua lùi 5 giây"
           >
             <Rewind className="w-4 h-4" />
+          </button>
+
+          {/* Bỏ qua Intro button */}
+          <button
+            type="button"
+            onClick={() => {
+              if (audioRef.current && skipIntroSeconds > 0) {
+                const length = audioRef.current.duration;
+                const target = Number.isFinite(length) ? Math.min(Math.max(0, length - 0.5), skipIntroSeconds) : skipIntroSeconds;
+                audioRef.current.currentTime = target;
+                setCurrentTime(target);
+              }
+            }}
+            className={`px-2 py-1 text-xs font-bold rounded-lg border transition-colors cursor-pointer flex items-center gap-1 ${
+              settings?.skipIntro
+                ? 'bg-[#1E3A8A] text-white border-[#1E3A8A] shadow-2xs'
+                : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200'
+            }`}
+            title={`Bỏ qua intro (${skipIntroSeconds}s)`}
+            aria-label={`Bỏ qua intro ${skipIntroSeconds} giây`}
+          >
+            <FastForward className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Bỏ intro</span>
           </button>
 
           <button
             type="button"
             onClick={() => seekRelative(5)}
-            className="p-2 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+            className="min-w-[40px] min-h-[40px] flex items-center justify-center p-2 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
             title="Tua tiến 5 giây (→)"
+            aria-label="Tua tiến 5 giây"
           >
             <FastForward className="w-4 h-4" />
           </button>
@@ -523,8 +666,9 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
           <button
             type="button"
             onClick={replay}
-            className="p-2 text-slate-600 hover:text-blue-600 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+            className="min-w-[40px] min-h-[40px] flex items-center justify-center p-2 text-slate-600 hover:text-blue-600 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
             title="Phát lại từ đầu (R)"
+            aria-label="Phát lại từ đầu"
           >
             <RotateCcw className="w-4 h-4" />
           </button>
@@ -543,7 +687,8 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
             step="0.1"
             value={currentTime}
             onChange={handleSeek}
-            className="flex-1 h-2 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-blue-600"
+            aria-label="Thanh tiến trình âm thanh"
+            className="flex-1 min-w-0 h-2 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-blue-600"
           />
 
           <span className="text-xs font-mono font-medium text-slate-400 min-w-[36px]">
@@ -553,23 +698,8 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
 
         {/* Speed Selector & Volume Controls */}
         <div className="flex items-center justify-between sm:justify-start gap-2 pt-1 sm:pt-0 border-t sm:border-t-0 border-slate-100">
-          {/* Speed Presets */}
-          <div className="flex items-center gap-1">
-            {[0.75, 1.0, 1.25].map((rate) => (
-              <button
-                key={rate}
-                type="button"
-                onClick={() => handleSpeedChange(rate)}
-                className={`px-2 py-1 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
-                  playbackRate === rate
-                    ? 'bg-blue-600 text-white shadow-2xs font-bold'
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                }`}
-              >
-                {rate}x
-              </button>
-            ))}
-          </div>
+          {/* Speed Presets & Custom Stepper */}
+          <PlaybackSpeedControl value={playbackRate} onChange={handleSpeedChange} />
 
           {/* Volume Control */}
           <div
@@ -580,8 +710,9 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
             <button
               type="button"
               onClick={toggleMute}
-              className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+              className="min-w-[40px] min-h-[40px] flex items-center justify-center p-2 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
               title={isMuted ? 'Bật âm lượng' : 'Tắt tiếng'}
+              aria-label={isMuted ? 'Bật âm lượng' : 'Tắt tiếng'}
             >
               <MorphVolume isMuted={isMuted || volume === 0} size={16} className={isMuted || volume === 0 ? "text-rose-500" : ""} />
             </button>

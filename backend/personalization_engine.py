@@ -1,7 +1,7 @@
 import json
 from typing import Dict, Any, List, Tuple
 
-# Official standard ETS TOEIC conversion table: raw correct (0 to 100) -> scaled score (5 to 495)
+# Practice estimate. ETS equates each official test form independently.
 ETS_LISTENING_SCALE = [
     5, 5, 5, 5, 5, 5, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70,
     75, 80, 85, 90, 95, 100, 110, 115, 120, 125, 130, 135, 140, 145, 150, 160, 165, 170, 175, 180,
@@ -20,18 +20,17 @@ ETS_READING_SCALE = [
 
 def calculate_toeic_score(listening_correct: int, listening_total: int, reading_correct: int, reading_total: int) -> Tuple[int, int, int]:
     """
-    Standard ETS TOEIC scaled score mapping (5 - 495 for each section, total 10 - 990).
-    Properly handles both full 100-question sections and custom/mini tests.
+    Estimate the ETS scale (5–495 per present section, 10–990 when both are present).
     """
     if listening_total > 0:
-        norm_l = int(round((max(0, listening_correct) / listening_total) * 100))
+        norm_l = round(min(listening_total, max(0, listening_correct)) * 100 / listening_total)
         norm_l = max(0, min(100, norm_l))
         listening_score = ETS_LISTENING_SCALE[norm_l]
     else:
         listening_score = 0
 
     if reading_total > 0:
-        norm_r = int(round((max(0, reading_correct) / reading_total) * 100))
+        norm_r = round(min(reading_total, max(0, reading_correct)) * 100 / reading_total)
         norm_r = max(0, min(100, norm_r))
         reading_score = ETS_READING_SCALE[norm_r]
     else:
@@ -70,7 +69,7 @@ def analyze_diagnostic_results(
         data = attempts_by_part.get(part_num, {"correct": 0, "total": 0})
         total = data.get("total", 0)
         correct = data.get("correct", 0)
-        pct = round((correct / total * 100), 1) if total > 0 else 50.0
+        pct = round((correct / total * 100), 1) if total > 0 else 0.0
 
         if part_num <= 4:
             total_listening_correct += correct
@@ -96,60 +95,80 @@ def analyze_diagnostic_results(
             elif pct < 55:
                 weak_areas.append(meta["name"])
 
-    if not strengths:
-        strengths = ["Part 1 - Mô tả tranh ảnh trực quan", "Part 5 - Nhận diện thì cơ bản"]
-    if not weak_areas:
-        weak_areas = ["Part 3 - Hội thoại có bảng biểu", "Part 5 - Biến thể Word Form", "Part 7 - Đọc lướt tìm ý chính"]
+    total_answered = total_listening_count + total_reading_count
+    total_correct = total_listening_correct + total_reading_correct
 
-    total_score, l_score, r_score = calculate_toeic_score(
-        total_listening_correct or 15,
-        total_listening_count or 30,
-        total_reading_correct or 18,
-        total_reading_count or 30
-    )
-
-    listening_pct = round((total_listening_correct / max(1, total_listening_count)) * 100, 1) if total_listening_count > 0 else 45.0
-    reading_pct = round((total_reading_correct / max(1, total_reading_count)) * 100, 1) if total_reading_count > 0 else 55.0
-
-    skills_pct = {
-        "listening": listening_pct,
-        "reading": reading_pct,
-        "grammar": round(reading_pct * 0.95, 1),
-        "vocabulary": round((listening_pct + reading_pct) / 2 * 1.05, 1),
-        "speaking": 52.0,
-        "writing": 58.0
-    }
-
-    error_patterns = [
-        {
-            "category": "Nghe bẫy đồng âm (Distractors)",
-            "severity": "Cao",
-            "description": "Thường bị lừa bởi các từ đồng âm hoặc âm gần giống trong Part 2 và Part 3.",
-            "recommendation": "Luyện nghe bắt từ khóa (Keywords) thay vì cố dịch từng từ theo thứ tự."
-        },
-        {
-            "category": "Ngữ pháp Word Form (Từ loại)",
-            "severity": "Trung bình",
-            "description": "Gặp khó khăn khi xác định nhanh hậu tố danh từ ghép và vị trí trạng từ trong câu phức Part 5.",
-            "recommendation": "Học nhóm hậu tố đặc biệt (-al, -ive, -ment, -ance) và làm 30 bài tập chuyên sâu."
-        },
-        {
-            "category": "Kỹ năng Skimming & Scanning Part 7",
-            "severity": "Cao",
-            "description": "Đọc quá kỹ từng dòng trong đoạn đơn, dẫn tới thiếu thời gian làm các đoạn văn kép.",
-            "recommendation": "Áp dụng kỹ thuật đọc câu hỏi trước để định vị từ khóa trong bài đọc."
+    # If user answered no questions or got 0 correct answers:
+    if total_answered == 0 or total_correct == 0:
+        strengths = []
+        weak_areas = [p['name'] for p in part_analysis.values() if p['total'] > 0]
+        listening_pct = 0.0
+        reading_pct = 0.0
+        skills_pct = {
+            "listening": 0.0,
+            "reading": 0.0,
+            "grammar": 0.0,
+            "vocabulary": 0.0,
+            "speaking": 0.0,
+            "writing": 0.0
         }
-    ]
+        total_score, l_score, r_score = 10, 5, 5
+    else:
+        if not strengths:
+            # Only award strength if there is actual correctness
+            best_parts = sorted(
+                [p for p in part_analysis.values() if p["total"] > 0 and p["correct"] > 0],
+                key=lambda x: x["accuracy"],
+                reverse=True
+            )
+            if best_parts and best_parts[0]["accuracy"] >= 50:
+                strengths = [best_parts[0]["name"]]
+            else:
+                strengths = []
 
+        if not weak_areas:
+            weak_parts = sorted(
+                [p for p in part_analysis.values() if p["total"] > 0],
+                key=lambda x: x["accuracy"]
+            )
+            weak_areas = [p["name"] for p in weak_parts[:3]]
+
+        total_score, l_score, r_score = calculate_toeic_score(
+            total_listening_correct,
+            total_listening_count or 30,
+            total_reading_correct,
+            total_reading_count or 30
+        )
+
+        listening_pct = round((total_listening_correct / max(1, total_listening_count)) * 100, 1) if total_listening_count > 0 else 0.0
+        reading_pct = round((total_reading_correct / max(1, total_reading_count)) * 100, 1) if total_reading_count > 0 else 0.0
+
+        skills_pct = {
+            "listening": min(100.0, listening_pct),
+            "reading": min(100.0, reading_pct),
+            "grammar": min(100.0, round(reading_pct * 0.95, 1)),
+            "vocabulary": min(100.0, round((listening_pct + reading_pct) / 2 * 1.05, 1)),
+            "speaking": min(100.0, max(0.0, round((listening_pct + reading_pct) / 2 * 0.8, 1))),
+            "writing": min(100.0, max(0.0, round(reading_pct * 0.85, 1)))
+        }
+
+    error_patterns = []
+    for part in part_analysis.values():
+        if part['total'] >= 5 and part['accuracy'] < 55:
+            error_patterns.append({
+                'category': part['name'], 'severity': 'Cần luyện thêm',
+                'description': f"Đúng {part['correct']}/{part['total']} câu đã làm; chưa đủ dữ liệu để xác định loại bẫy cụ thể.",
+                'recommendation': f"Luyện thêm {part['name']} và xem giải thích từng câu.",
+            })
     ai_summary = (
-        f"Dựa trên kết quả đánh giá, trình độ hiện tại của bạn tương đương TOEIC {total_score} "
-        f"(Listening: {l_score}, Reading: {r_score}). Diem manh noi bat cua ban nam o {strengths[0]}. "
-        f"Để đạt mục tiêu {target_score}, hệ thống khuyến nghị ưu tiên khắc phục 2 điểm yếu then chốt: "
-        f"{weak_areas[0]} và {weak_areas[1] if len(weak_areas) > 1 else 'Từ vựng công sở'}."
+        f"Kết quả đánh giá Listening/Reading ước tính: {total_score} điểm trên {total_answered} câu đã làm. "
+        + (f"Các phần cần luyện thêm: {', '.join(weak_areas[:3])}." if weak_areas else "Chưa xác định phần cần cải thiện từ mẫu hiện tại.")
+        if total_answered else "Chưa có câu trả lời để đánh giá năng lực hoặc xác định điểm yếu."
     )
-
     return {
         "estimated_score": total_score,
+        "has_evidence": total_answered > 0,
+        "measured_skills": ["listening", "reading"],
         "listening_score": l_score,
         "reading_score": r_score,
         "skills_pct": skills_pct,
@@ -286,6 +305,15 @@ def generate_default_roadmap(user_score: int = 425, target_score: int = 650) -> 
             "completed_lessons": 0
         }
     ]
+    active = False
+    for node in nodes:
+        checkpoint = min(target_score, node["target_score_checkpoint"])
+        reached = user_score >= checkpoint
+        node["target_score_checkpoint"] = checkpoint
+        node["status"] = "completed" if reached else ("locked" if active else "in_progress")
+        node["progress_pct"] = 100 if reached else 0
+        node["completed_lessons"] = node["lessons_count"] if reached else 0
+        active = active or not reached
     return nodes
 
 def recalculate_adaptive_weights(recent_attempts: List[Any]) -> Dict[str, Any]:

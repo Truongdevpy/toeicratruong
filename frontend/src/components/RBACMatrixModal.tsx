@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { X, Check, Crown, User, ChevronDown, ChevronUp } from 'lucide-react';
+import { X, Check, Crown, User, ChevronDown, ChevronUp, Coins } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
 interface RBACMatrixModalProps {
@@ -7,6 +7,7 @@ interface RBACMatrixModalProps {
   onClose: () => void;
   onOpenAuth?: (tab?: 'login' | 'register') => void;
   onNavigate?: (path: string) => void;
+  onOpenCoinRewards?: () => void;
 }
 
 interface MatrixRow {
@@ -136,8 +137,8 @@ const BENEFIT_SECTIONS: MatrixSection[] = [
       {
         feature: 'Hỏi bài (AI)',
         guest: false,
-        free: '3 lượt/ngày',
-        vip: 'Không giới hạn'
+        free: '15 lượt/24 giờ',
+        vip: '150 lượt/24 giờ'
       },
       {
         feature: 'Song ngữ 👑',
@@ -160,7 +161,7 @@ const BENEFIT_SECTIONS: MatrixSection[] = [
     ]
   },
   {
-    title: 'Tiến độ',
+    title: 'Tiến độ & Phần thưởng',
     rows: [
       {
         feature: 'Lưu tiến độ, streak, XP',
@@ -173,6 +174,29 @@ const BENEFIT_SECTIONS: MatrixSection[] = [
         guest: false,
         free: 'Cơ bản',
         vip: 'Đầy đủ'
+      },
+      {
+        feature: 'Tích xu thưởng học tập & Đổi VIP ngày',
+        guest: false,
+        free: 'Tích xu & đổi VIP',
+        vip: 'Tích xu & gia hạn VIP'
+      }
+    ]
+  },
+  {
+    title: 'Trải nghiệm không gian học & Quảng cáo',
+    rows: [
+      {
+        feature: 'Hoàn toàn không có quảng cáo (100% Ad-Free) 👑',
+        guest: 'Có quảng cáo',
+        free: 'Có banner học tập',
+        vip: 'Hoàn toàn sạch bóng quảng cáo'
+      },
+      {
+        feature: 'Tốc độ tải tài nguyên & audio CDN ưu tiên',
+        guest: 'Tiêu chuẩn',
+        free: 'Tiêu chuẩn',
+        vip: 'Tối ưu CDN cao tốc'
       }
     ]
   }
@@ -182,7 +206,8 @@ export const RBACMatrixModal: React.FC<RBACMatrixModalProps> = ({
   isOpen,
   onClose,
   onOpenAuth,
-  onNavigate
+  onNavigate,
+  onOpenCoinRewards
 }) => {
   const { user } = useAuth();
   // Expanded sections state for mobile accordion (default expand all or key ones)
@@ -216,34 +241,34 @@ export const RBACMatrixModal: React.FC<RBACMatrixModalProps> = ({
   const renderBadge = (val: string | boolean, colType: 'guest' | 'free' | 'vip') => {
     if (val === true) {
       return (
-        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
           <Check className="w-3.5 h-3.5 text-emerald-600 stroke-[3]" /> Có
         </span>
       );
     }
     if (val === false) {
       return (
-        <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-rose-50 text-rose-500 font-bold text-xs border border-rose-200" title="Không hỗ trợ">
+        <span className="inline-flex items-center justify-center w-6 h-6 rounded-md bg-rose-50 text-rose-500 font-bold text-xs border border-rose-200" title="Không hỗ trợ">
           ✕
         </span>
       );
     }
     if (colType === 'vip' || (typeof val === 'string' && (val.includes('Toàn bộ') || val.includes('Không giới hạn')))) {
       return (
-        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 text-amber-900 border border-amber-300 shadow-2xs">
+        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-[11px] font-bold bg-amber-50 text-amber-900 border border-amber-300 shadow-2xs">
           <Crown className="w-3 h-3 text-amber-600 fill-amber-500/30" /> {val}
         </span>
       );
     }
-    if (val === 'Giới hạn' || val === '30 từ' || val === '3 lượt/ngày' || val === 'Đề cơ bản' || val === 'Cơ bản' || val === 'Chỉ xem') {
+    if (val === 'Giới hạn' || val === '30 từ' || val.endsWith('lượt/24 giờ') || val === 'Đề cơ bản' || val === 'Cơ bản' || val === 'Chỉ xem') {
       return (
-        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-blue-50 text-blue-700 border border-blue-200">
+        <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold bg-blue-50 text-blue-700 border border-blue-200">
           {val}
         </span>
       );
     }
     return (
-      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-purple-50 text-purple-700 border border-purple-200">
+      <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-purple-50 text-purple-700 border border-purple-200">
         {val}
       </span>
     );
@@ -257,7 +282,7 @@ export const RBACMatrixModal: React.FC<RBACMatrixModalProps> = ({
       className="fixed inset-0 z-50 flex items-center sm:items-center justify-center p-2 sm:p-4 bg-slate-950/70 backdrop-blur-xs animate-in fade-in duration-150 font-sans"
     >
       <div
-        className="relative w-full max-w-[calc(100vw-16px)] sm:max-w-4xl bg-white rounded-2xl sm:rounded-3xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[92dvh] sm:max-h-[88vh]"
+        className="relative w-full max-w-[calc(100vw-16px)] sm:max-w-4xl bg-white rounded-xl sm:rounded-xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[92dvh] sm:max-h-[88vh]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Sticky Header */}
@@ -266,13 +291,13 @@ export const RBACMatrixModal: React.FC<RBACMatrixModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Đóng cửa sổ"
-            className="absolute top-3.5 right-3.5 sm:top-4 sm:right-4 w-10 h-10 flex items-center justify-center text-slate-300 hover:text-white rounded-full hover:bg-white/10 transition-colors cursor-pointer"
+            className="absolute top-3.5 right-3.5 sm:top-4 sm:right-4 w-10 h-10 flex items-center justify-center text-slate-300 hover:text-white rounded-lg hover:bg-white/10 transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
 
           <div className="flex items-center gap-2 mb-1.5">
-            <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-400 text-amber-950 flex items-center gap-1 shadow-xs">
+            <span className="px-2.5 py-0.5 rounded-md text-[11px] font-bold bg-amber-400 text-amber-950 flex items-center gap-1 shadow-xs">
               <Crown className="w-3 h-3 fill-amber-950" /> QUYỀN LỢI GÓI HỌC
             </span>
             <span className="text-[11px] text-slate-300 font-mono hidden sm:inline">TOEIC AI Platform</span>
@@ -289,7 +314,7 @@ export const RBACMatrixModal: React.FC<RBACMatrixModalProps> = ({
         {/* Scrollable Content Body */}
         <div className="flex-1 overflow-y-auto p-3 sm:p-6 overscroll-contain">
           {/* DESKTOP TABLE VIEW (>= 768px) */}
-          <div className="hidden md:block overflow-hidden border border-slate-200/90 rounded-2xl shadow-xs bg-white">
+          <div className="hidden md:block overflow-x-auto border border-slate-200/90 rounded-xl shadow-xs bg-white">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="bg-slate-100/80 border-b border-slate-200 text-xs font-bold text-slate-700">
@@ -367,7 +392,7 @@ export const RBACMatrixModal: React.FC<RBACMatrixModalProps> = ({
               return (
                 <div
                   key={section.title}
-                  className="rounded-2xl border border-slate-200/90 overflow-hidden bg-white shadow-2xs transition-all"
+                  className="rounded-xl border border-slate-200/90 overflow-hidden bg-white shadow-2xs transition-all"
                 >
                   {/* Category Header Accordion Trigger */}
                   <button
@@ -376,7 +401,7 @@ export const RBACMatrixModal: React.FC<RBACMatrixModalProps> = ({
                     className="w-full min-h-[44px] px-3.5 py-2.5 bg-slate-50 hover:bg-slate-100 text-left flex items-center justify-between gap-2 cursor-pointer transition-colors"
                   >
                     <span className="text-xs font-bold text-slate-900 uppercase tracking-wide flex items-center gap-1.5">
-                      <span className="w-1.5 h-1.5 rounded-full bg-blue-600" />
+                      <span className="w-1.5 h-1.5 rounded-full bg-[#1E3A8A]" />
                       {section.title}
                     </span>
                     <div className="flex items-center gap-2">
@@ -439,14 +464,14 @@ export const RBACMatrixModal: React.FC<RBACMatrixModalProps> = ({
           </div>
 
           {/* Quick Upgrade or Demo CTA Box */}
-          <div className="mt-4 sm:mt-5 p-3.5 sm:p-4 rounded-2xl bg-gradient-to-r from-amber-500/10 via-amber-400/10 to-transparent border border-amber-200/90 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3.5">
+          <div className="mt-4 sm:mt-5 p-3.5 sm:p-4 rounded-lg bg-gradient-to-r from-amber-500/10 via-amber-400/10 to-transparent border border-amber-200/90 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3.5">
             <div className="flex items-start sm:items-center gap-3">
-              <div className="w-10 h-10 rounded-2xl bg-amber-500 text-white flex items-center justify-center font-bold shadow-xs shrink-0">
+              <div className="w-10 h-10 rounded-lg bg-amber-500 text-white flex items-center justify-center font-bold shadow-xs shrink-0">
                 <Crown className="w-5 h-5 fill-white/20" />
               </div>
               <div>
                 <h4 className="text-xs sm:text-sm font-bold text-slate-900 leading-snug">
-                  {user ? (user.role === 'vip' ? 'Bạn đang sử dụng Gói VIP Pro' : user.role === 'admin' ? 'Tài khoản Quản trị viên' : 'Nâng cấp Gói VIP Pro để mở khóa 100%') : 'Đăng nhập ngay để bắt đầu luyện tập'}
+                  {user ? ((user.is_vip || user.role === 'vip') ? 'Bạn đang sử dụng Gói VIP Pro' : user.role === 'admin' ? 'Tài khoản Quản trị viên' : 'Nâng cấp Gói VIP Pro để mở khóa 100%') : 'Đăng nhập ngay để bắt đầu luyện tập'}
                 </h4>
                 <p className="text-[11px] sm:text-xs text-slate-600 mt-0.5 leading-relaxed">
                   Mở khóa Song ngữ 👑, Dẫn chứng 👑, Annotator, Level nâng cao không giới hạn và gia sư AI Gemini hỏi đáp thoải mái.
@@ -455,13 +480,27 @@ export const RBACMatrixModal: React.FC<RBACMatrixModalProps> = ({
             </div>
 
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto shrink-0">
+              {onOpenCoinRewards && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenCoinRewards();
+                  }}
+                  className="w-full sm:w-auto min-h-[44px] px-3.5 py-2.5 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 font-bold text-xs shadow-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                  title="Dùng Xu học tập tích lũy để đổi ngày VIP (100% không quảng cáo)"
+                >
+                  <Coins className="w-3.5 h-3.5 text-amber-600 fill-amber-500" />
+                  <span>Đổi Xu Lấy VIP</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
                   onClose();
                   onNavigate?.('/payment');
                 }}
-                className="w-full sm:w-auto min-h-[44px] px-4 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-slate-950 font-black text-xs shadow-md transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                className="w-full sm:w-auto min-h-[44px] px-4 py-2.5 rounded-lg bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-slate-950 font-black text-xs shadow-md transition-all flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <Crown className="w-3.5 h-3.5 fill-slate-950" />
                 <span>Nâng cấp VIP Pro ngay</span>
@@ -473,7 +512,7 @@ export const RBACMatrixModal: React.FC<RBACMatrixModalProps> = ({
                     onClose();
                     onOpenAuth?.('login');
                   }}
-                  className="w-full sm:w-auto min-h-[44px] px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-xs transition-colors cursor-pointer text-center"
+                  className="w-full sm:w-auto min-h-[44px] px-4 py-2.5 rounded-lg bg-[#1E3A8A] hover:bg-[#172554] text-white font-bold text-xs shadow-xs transition-colors cursor-pointer text-center"
                 >
                   Đăng nhập học viên
                 </button>
@@ -481,7 +520,7 @@ export const RBACMatrixModal: React.FC<RBACMatrixModalProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="w-full sm:w-auto min-h-[44px] px-4 py-2.5 rounded-xl border border-slate-300 text-slate-700 hover:bg-slate-100 font-semibold text-xs transition-colors cursor-pointer text-center"
+                className="w-full sm:w-auto min-h-[44px] px-4 py-2.5 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-100 font-semibold text-xs transition-colors cursor-pointer text-center"
               >
                 Đóng
               </button>

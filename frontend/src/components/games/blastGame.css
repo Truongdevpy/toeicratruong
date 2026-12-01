@@ -1,0 +1,79 @@
+﻿/* Word Blast - Arcade Space Shooter Styles */
+@keyframes blast-star-twinkle {
+  0%, 100% { opacity: 0.2; transform: scale(0.8); }
+  50% { opacity: 0.9; transform: scale(1.2); }
+}
+
+@keyframes blast-drift-0 {
+  0% { transform: translateY(0px) rotate(-1deg); }
+  50% { transform: translateY(70px) rotate(2deg); }
+  100% { transform: translateY(0px) rotate(-1deg); }
+}
+
+@keyframes blast-drift-1 {
+  0% { transform: translateY(0px) rotate(2deg); }
+  50% { transform: translateY(90px) rotate(-2deg); }
+  100% { transform: translateY(0px) rotate(2deg); }
+}
+
+@keyframes blast-drift-2 {
+  0% { transform: translateY(0px) rotate(-2deg); }
+  50% { transform: translateY(60px) rotate(1deg); }
+  100% { transform: translateY(0px) rotate(-2deg); }
+}
+
+.blast-meteor-0 { animation: blast-drift-0 6s ease-in-out infinite; }
+.blast-meteor-1 { animation: blast-drift-1 7.2s ease-in-out infinite; }
+.blast-meteor-2 { animation: blast-drift-2 6.5s ease-in-out infinite; }
+
+@keyframes blast-laser {
+  0% { transform: translateY(0) scaleY(0.3); opacity: 1; }
+  100% { transform: translateY(-380px) scaleY(1.2); opacity: 0; }
+}
+
+.blast-laser-beam {
+  animation: blast-laser 0.35s cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+}
+
+@keyframes blast-shake {
+  0%, 100% { transform: translateX(0); }
+  20%, 60% { transform: translateX(-6px); }
+  40%, 80% { transform: translateX(6px); }
+}
+
+.blast-shake {
+  animation: blast-shake 0.4s ease-in-out;
+}
+
+@keyframes blast-pulse-ring {
+  0% { transform: scale(0.95); opacity: 0.8; }
+  50% { transform: scale(1.05); opacity: 0.3; }
+  100% { transform: scale(0.95); opacity: 0.8; }
+}
+
+@keyframes blast-shatter {
+  0% { transform: scale(1); filter: brightness(2.5) drop-shadow(0 0 16px #38bdf8); opacity: 1; }
+  40% { transform: scale(1.25) rotate(8deg); filter: brightness(2) drop-shadow(0 0 24px #34d399); opacity: 0.9; }
+  100% { transform: scale(0.6) rotate(20deg); filter: blur(6px) brightness(1.5); opacity: 0; }
+}
+
+.blast-target.blast-hit {
+  animation: blast-shatter 0.45s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  pointer-events: none;
+}
+
+@keyframes blast-wrong-hit {
+  0% { transform: scale(1); filter: brightness(1.5) drop-shadow(0 0 16px #f43f5e); }
+  50% { transform: scale(0.95); filter: brightness(1.2); }
+  100% { transform: scale(1); filter: drop-shadow(0 0 8px #f43f5e); }
+}
+
+.blast-target.blast-wrong {
+  animation: blast-wrong-hit 0.4s ease-in-out forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .blast-meteor-0, .blast-meteor-1, .blast-meteor-2, .blast-shake, .blast-target.blast-wrong {
+    animation: none;
+  }
+}

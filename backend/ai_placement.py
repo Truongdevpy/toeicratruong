@@ -64,6 +64,9 @@ def generate_ai_placement_diagnosis(
     Invokes Gemini API with Diagnostic & Profiler Prompt to evaluate placement test,
     generate root-cause traps, and create a custom AI Tutor memory profile.
     """
+    total_done = sum(dt.get('total', 0) for dt in attempts_by_part.values())
+    total_correct = sum(dt.get('correct', 0) for dt in attempts_by_part.values())
+
     matrix_str = ""
     part_names = {
         1: "Part 1 (Mô tả tranh)",
@@ -87,9 +90,18 @@ def generate_ai_placement_diagnosis(
             "correct_answer": item.get("correct")
         })
 
+    if total_done == 0:
+        extra_note = "LƯU Ý ĐẶC BIỆT: Học viên bấm nộp bài ngay khi CHƯA LÀM CÂU HỎI NÀO (0 câu hoàn thành). KHÔNG ĐƯỢC bịa điểm mạnh. Cần kết luận thẳng thắn là thí sinh chưa làm bài kiểm tra hoặc mất gốc hoàn toàn, cần xây dựng lộ trình học từ con số 0."
+    elif total_correct == 0:
+        extra_note = "LƯU Ý ĐẶC BIỆT: Học viên làm bài nhưng sai toàn bộ (0 câu đúng). KHÔNG CÓ ĐIỂM MẠNH. Yêu cầu tập trung vào việc lấy lại nền tảng ngữ pháp và từ vựng cốt lõi từ đầu."
+    else:
+        extra_note = "Hãy phân tích chi tiết căn nguyên lỗi sai và chỉ ra các bẫy đề thi ETS học viên cần khắc phục."
+
     user_prompt = f"""HỌC VIÊN: {user_name}
 MỤC TIÊU: {target_score} TOEIC
 ĐIỂM ĐÁNH GIÁ: {estimated_score} TOEIC (Listening: {listening_score}, Reading: {reading_score})
+
+{extra_note}
 
 MA TRẬN ĐÚNG/SAI THEO PART:
 {matrix_str}
@@ -97,7 +109,7 @@ MA TRẬN ĐÚNG/SAI THEO PART:
 CHI TIẾT CÂU SAI TIÊU BIỂU:
 {json.dumps(err_details, ensure_ascii=False, indent=2)}
 
-Hãy phân tích chẩn đoán chuyên sâu và xuất ra JSON cấu hình Gia sư AI cá nhân hóa theo đúng mẫu đã định nghĩa.
+Hãy phân tích chẩn đoán chuyên sâu và xuất ra duy nhất một đối tượng JSON chuẩn theo format quy định, không kèm bất kỳ giải thích nào ngoài JSON.
 """
 
     gemini_res = gemini_pool.generate_content(
@@ -126,60 +138,80 @@ Hãy phân tích chẩn đoán chuyên sâu và xuất ra JSON cấu hình Gia s
             logger.warning(f"[AIPlacement] Failed to parse Gemini JSON: {e}")
 
     # Fallback profiler: High-quality rule engine
+    total_answered = sum(p.get("total", 0) for p in attempts_by_part.values())
+    total_correct_count = sum(p.get("correct", 0) for p in attempts_by_part.values())
+
+    if total_answered == 0:
+        return {
+            "diagnostic_summary": f"Học viên nộp bài khi chưa làm câu hỏi nào (Điểm ước tính: 10 TOEIC). Cần bắt đầu học từ nền tảng phát âm cơ bản, từ vựng 300 từ đầu tiên và ngữ pháp câu đơn trước khi luyện đề.",
+            "band_level": "Mất gốc / Nhập môn (10-350)",
+            "root_cause_weaknesses": [
+                {
+                    "part": "Toàn bài thi",
+                    "weakness_title": "Chưa hoàn thành bài đánh giá",
+                    "severity": "Cao",
+                    "evidence": "Bài kiểm tra nộp trắng (0/31 câu).",
+                    "remedy": "Làm lại bài đánh giá nghiêm túc hoặc bắt đầu học lộ trình nhập môn 0-350+."
+                },
+                {
+                    "part": "Nền tảng Listening",
+                    "weakness_title": "Thiếu phản xạ âm thanh tiếng Anh",
+                    "severity": "Cao",
+                    "evidence": "Chưa có dữ liệu bài nghe Part 1 & 2.",
+                    "remedy": "Bắt đầu với bài luyện nghe chép chính tả cấp độ Beginner và học bảng phiên âm IPA."
+                },
+                {
+                    "part": "Nền tảng Reading",
+                    "weakness_title": "Thiếu cấu trúc câu đơn & từ vựng cơ bản",
+                    "severity": "Cao",
+                    "evidence": "Chưa làm các câu hỏi ngữ pháp cơ bản Part 5.",
+                    "remedy": "Học chuyên đề Danh từ, Đại từ và các thì đơn trong phần Ngữ pháp thực chiến."
+                }
+            ],
+            "pacing_issue": "Chưa có dữ liệu tốc độ làm bài thực tế",
+            "ai_tutor_persona_config": {
+                "teaching_tone": "Kiên nhẫn, tận tình, hướng dẫn từng bước từ căn bản",
+                "socratic_difficulty": "Giải thích chi tiết trực tiếp kèm ví dụ minh họa",
+                "priority_parts": [1, 2, 5]
+            },
+            "ai_memory_notes": f"Học viên nộp bài trống (Điểm 10/990, mục tiêu {target_score}). Cần dạy từ bảng chữ cái âm thanh IPA, từ vựng hình ảnh Part 1 và cấu trúc câu S-V-O cơ bản.",
+            "ai_powered": False,
+            "model_used": "Gia sư AI Rule Engine (Chế độ Nhập môn)"
+        }
+
+    err_reason = str(gemini_res.get("error") or "AI Pool chưa khả dụng.")[:200]
     weak_traps = []
     lowest_parts = sorted(attempts_by_part.items(), key=lambda x: (x[1]["correct"] / max(1, x[1]["total"])))
     for p_num, p_data in lowest_parts[:3]:
         p_name = part_names.get(p_num, f"Part {p_num}")
-        if p_num in [1, 2]:
-            weak_traps.append({
-                "part": p_name,
-                "weakness_title": "Bẫy lặp âm Echo & Câu trả lời gián tiếp",
-                "severity": "Cao",
-                "evidence": f"Tỷ lệ chính xác chỉ đạt {round(p_data['correct']/max(1, p_data['total'])*100)}% ở {p_name}.",
-                "remedy": "Áp dụng mẹo loại trừ 85% từ đồng âm trong Part 2 và tập trung nhận diện câu trả lời gián tiếp."
-            })
-        elif p_num in [3, 4]:
-            weak_traps.append({
-                "part": p_name,
-                "weakness_title": "Bẫy Paraphrase từ đồng nghĩa & Nghe bắt từ rời rạc",
-                "severity": "Cao",
-                "evidence": f"Chưa kịp đọc trước 3 câu hỏi trước khi audio phát ở {p_name}.",
-                "remedy": "Luyện kỹ năng Skim câu hỏi trong 8 giây nghỉ giữa các bài thoại."
-            })
-        elif p_num in [5, 6]:
-            weak_traps.append({
-                "part": p_name,
-                "weakness_title": "Bẫy Từ loại (Word Form) & Thì động từ phức",
-                "severity": "Trung bình",
-                "evidence": f"Mất nhiều thời gian dịch nghĩa câu thay vì nhìn dấu hiệu 5 giây trước/sau chỗ trống.",
-                "remedy": "Nhận diện ngay đuôi từ (-tion, -ment, -ive, -ly) và cấu trúc S-V-O cơ bản."
-            })
-        else:
-            weak_traps.append({
-                "part": p_name,
-                "weakness_title": "Kỹ thuật Scan & Skim tìm dẫn chứng đoạn văn kép",
-                "severity": "Cao",
-                "evidence": f"Đọc dịch từng chữ dẫn đến thiếu thời gian hoàn thành các bài đọc dài.",
-                "remedy": "Đọc câu hỏi trước, khoanh vùng từ khóa và tìm câu chủ đề đoạn văn."
-            })
+        acc_pct = round(p_data["correct"] / max(1, p_data["total"]) * 100)
+        weak_traps.append({
+            "part": p_name,
+            "weakness_title": f"{p_name} — Độ chính xác {acc_pct}% ({p_data['correct']}/{p_data['total']} câu)",
+            "severity": "Cao" if acc_pct < 50 else "Trung bình",
+            "evidence": f"Số liệu thực tế: đúng {p_data['correct']}/{p_data['total']} câu ({acc_pct}%) ở {p_name}.",
+            "remedy": f"Kiểm tra cấu hình AI Pool trong Admin để nhận phân tích lỗi sai chi tiết cho {p_name}."
+        })
 
+    lowest_label = weak_traps[0]["weakness_title"] if weak_traps else "chưa đủ dữ liệu"
     memory_notes = (
-        f"Học viên mục tiêu {target_score} TOEIC (Điểm hiện tại: {estimated_score}). "
-        f"Điểm yếu lớn nhất: {weak_traps[0]['weakness_title']}. "
-        f"Gia sư AI cần áp dụng phương pháp Socratic, gợi mở manh mối 5 giây trước khi giải đáp."
+        f"Học viên mục tiêu {target_score} TOEIC (Điểm ước tính từ bài làm: {estimated_score}). "
+        f"Phần có tỷ lệ đúng thấp nhất theo thống kê: {lowest_label}. "
+        f"(Chưa có phân tích AI chuyên sâu vì AI Pool chưa phản hồi)."
     )
 
     return {
-        "diagnostic_summary": f"Trình độ hiện tại đạt {estimated_score} TOEIC (Listening: {listening_score}, Reading: {reading_score}). Mục tiêu bứt phá lên {target_score} điểm cần tập trung xử lý bẫy {weak_traps[0]['weakness_title']}.",
-        "band_level": "Cơ bản (350-500)" if estimated_score < 500 else ("Trung cấp (500-650)" if estimated_score < 650 else "Bứt phá (650-800)"),
+        "diagnostic_summary": f"Chế độ thống kê dự phòng (AI Pool chưa khả dụng): Điểm ước tính {estimated_score} TOEIC (Listening: {listening_score}, Reading: {reading_score}), đúng {total_correct_count}/{total_answered} câu.",
+        "band_level": f"Ước tính theo tỷ lệ đúng ({estimated_score} TOEIC)",
         "root_cause_weaknesses": weak_traps,
-        "pacing_issue": "Cần phân bổ thời gian hợp lý hơn giữa phần nghe và đọc",
+        "pacing_issue": "Chưa có phân tích tốc độ làm bài từ AI (AI Pool chưa khả dụng).",
         "ai_tutor_persona_config": {
-            "teaching_tone": "Khích lệ, thực chiến, chuẩn ETS",
-            "socratic_difficulty": "Gợi mở 2 bước",
+            "teaching_tone": "Thực tế theo số liệu bài làm",
+            "socratic_difficulty": "Chưa cấu hình (chờ AI Pool)",
             "priority_parts": [p[0] for p in lowest_parts[:3]]
         },
         "ai_memory_notes": memory_notes,
         "ai_powered": False,
-        "model_used": "Gia sư AI Rule Engine"
+        "fallback_reason": err_reason,
+        "model_used": "Thống kê dự phòng (AI Pool chưa khả dụng)"
     }

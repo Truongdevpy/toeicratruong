@@ -16,7 +16,7 @@ export const BrandLogoMark: React.FC<{ sizeClass?: string; className?: string }>
 }) => {
   return (
     <div
-      className={`relative ${sizeClass} rounded-xl bg-gradient-to-tr from-blue-600 via-indigo-600 to-violet-600 flex items-center justify-center shadow-md shadow-indigo-500/20 ring-1 ring-white/20 select-none shrink-0 overflow-hidden ${className}`}
+      className={`relative ${sizeClass} rounded-xl bg-gradient-to-tr from-[#1E3A8A] via-[#1E3A8A] to-[#0F766E] flex items-center justify-center shadow-md shadow-indigo-900/20 ring-1 ring-white/20 select-none shrink-0 overflow-hidden ${className}`}
     >
       <div className="absolute inset-0 bg-gradient-to-t from-black/20 via-transparent to-white/25 pointer-events-none" />
       <svg
@@ -89,15 +89,15 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
               }`}
             >
               TOEIC{' '}
-              <span className={variant === 'light' ? 'text-blue-400' : 'text-blue-600'}>
+              <span className={variant === 'light' ? 'text-[#5B7CFA]' : 'text-[#1E3A8A]'}>
                 Ra Trường
               </span>
             </span>
             <span
               className={`font-black uppercase tracking-wider rounded-md leading-none shadow-xs ${currentSize.badge} ${
                 variant === 'light'
-                  ? 'bg-blue-500/90 text-white border border-blue-400/40'
-                  : 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white'
+                  ? 'bg-[#5B7CFA]/90 text-white border border-indigo-400/40'
+                  : 'bg-[#1E3A8A] text-white'
               }`}
             >
               AI

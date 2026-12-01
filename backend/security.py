@@ -1,8 +1,10 @@
+# -*- coding: utf-8 -*-
 import time
 import logging
+import threading
 from collections import defaultdict
 from pathlib import Path
-from typing import Optional, Dict, List
+from typing import Optional, Dict, List, Any
 from fastapi import HTTPException, status
 
 logger = logging.getLogger("security")
@@ -15,32 +17,105 @@ if not logger.handlers:
 # Sliding window rate limiter for login brute force
 # Max 5 failed attempts per 60 seconds
 _login_failures: Dict[str, List[float]] = defaultdict(list)
+_login_failures_lock = threading.Lock()
+_last_login_prune_ts: float = 0.0
 MAX_FAILURES = 5
 LOCKOUT_WINDOW_SECONDS = 60
+_PRUNE_INTERVAL_SECONDS = 60
+_PRUNE_KEY_THRESHOLD = 128
+
+
+def _prune_login_failures_locked(now: float, force: bool = False) -> None:
+    global _last_login_prune_ts
+    if not force and len(_login_failures) < _PRUNE_KEY_THRESHOLD and (now - _last_login_prune_ts) < _PRUNE_INTERVAL_SECONDS:
+        return
+    cutoff = now - LOCKOUT_WINDOW_SECONDS
+    stale_keys = []
+    for key, timestamps in _login_failures.items():
+        recent = [t for t in timestamps if t > cutoff]
+        if recent:
+            _login_failures[key] = recent
+        else:
+            stale_keys.append(key)
+    for key in stale_keys:
+        _login_failures.pop(key, None)
+    _last_login_prune_ts = now
+
 
 def check_login_rate_limit(identifier: str) -> None:
     now = time.time()
-    # Filter attempts within window
-    _login_failures[identifier] = [t for t in _login_failures[identifier] if now - t < LOCKOUT_WINDOW_SECONDS]
-    if len(_login_failures[identifier]) >= MAX_FAILURES:
-        logger.warning(f"Rate limit exceeded for {identifier}. Lockout active.")
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="Quá nhiều lần đăng nhập không thành công. Vui lòng thử lại sau 60 giây (Rate limit exceeded)."
-        )
+    with _login_failures_lock:
+        _prune_login_failures_locked(now)
+        attempts = [t for t in _login_failures.get(identifier, []) if now - t < LOCKOUT_WINDOW_SECONDS]
+        if attempts:
+            _login_failures[identifier] = attempts
+        else:
+            _login_failures.pop(identifier, None)
+        if len(attempts) >= MAX_FAILURES:
+            logger.warning("Login rate limit exceeded for an account and IP.")
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Quá nhiều lần đăng nhập không thành công. Vui lòng thử lại sau 60 giây.",
+                headers={"Retry-After": str(LOCKOUT_WINDOW_SECONDS)},
+            )
 
 def record_login_failure(identifier: str) -> None:
     now = time.time()
-    _login_failures[identifier].append(now)
-    logger.warning(f"Failed login recorded for {identifier}. Total in window: {len(_login_failures[identifier])}")
+    with _login_failures_lock:
+        _prune_login_failures_locked(now)
+        attempts = [t for t in _login_failures.get(identifier, []) if now - t < LOCKOUT_WINDOW_SECONDS]
+        attempts.append(now)
+        _login_failures[identifier] = attempts
+        count = len(attempts)
+    logger.warning("Failed login recorded. Attempts in window: %s", count)
 
 def clear_login_failures(identifier: str) -> None:
-    if identifier in _login_failures:
-        del _login_failures[identifier]
+    with _login_failures_lock:
+        _login_failures.pop(identifier, None)
+
+def mask_email(email: str) -> str:
+    """
+    Masks email for privacy protection in server logs.
+    Example: 'student@toeicai.vn' -> 'st***t@toeicai.vn'
+    """
+    if not email or "@" not in email:
+        return "***"
+    parts = email.split("@", 1)
+    name_part, domain = parts[0], parts[1]
+    if len(name_part) <= 2:
+        masked_name = name_part[0] + "*"
+    else:
+        masked_name = name_part[:2] + "***" + name_part[-1]
+    return f"{masked_name}@{domain}"
+
+def redact_sensitive_data(val: Any) -> Any:
+    """
+    Recursively strips passwords, tokens, secrets, and masks emails in log payloads.
+    """
+    if isinstance(val, dict):
+        redacted = {}
+        for k, v in val.items():
+            k_lower = str(k).lower()
+            if any(term in k_lower for term in ("password", "token", "secret", "authorization", "cookie", "api_key", "apikey", "otp", "pin", "private_key")):
+                redacted[k] = "[REDACTED]"
+            elif "email" in k_lower and isinstance(v, str):
+                redacted[k] = mask_email(v)
+            else:
+                redacted[k] = redact_sensitive_data(v)
+        return redacted
+    elif isinstance(val, list):
+        return [redact_sensitive_data(item) for item in val]
+    return val
 
 def log_security_event(event_type: str, user_id: Optional[int] = None, details: Optional[dict] = None) -> None:
-    msg = f"Event: {event_type} | UserID: {user_id} | Details: {details or {}}"
+    safe_details = redact_sensitive_data(details or {})
+    msg = f"Event: {event_type} | UserID: {user_id} | Details: {safe_details}"
     logger.info(msg)
+    from admin_event_store import append_event
+    try:
+        append_event(event_type, user_id, safe_details)
+    except OSError:
+        logger.error('Unable to persist structured system event')
 
 def sanitize_safe_path(base_dir: Path, requested_path: str) -> Path:
     """

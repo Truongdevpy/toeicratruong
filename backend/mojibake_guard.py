@@ -337,6 +337,7 @@ class MojibakeGuardMiddleware(BaseHTTPMiddleware):
                             
                             async def receive():
                                 return {"type": "http.request", "body": new_body, "more_body": False}
+                            request._body = new_body
                             request._receive = receive
                 except Exception:
                     pass

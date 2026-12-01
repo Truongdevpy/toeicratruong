@@ -22,6 +22,7 @@ desktop.ini
 .coverage
 htmlcov/
 .mypy_cache/
+**/.catalog_verified_cache.json
 
 # Virtual Environments
 venv/
@@ -48,13 +49,13 @@ backend/.env
 dau_auth_token.txt
 dau_refresh_token.txt
 dau_extracted_jwt.txt
+data/data/media/toeic_master_bank/dauenglish/session_token.txt
 data/data/sessions/
 
 # SQLite Databases & Files exceeding GitHub 100MB Hard Limit
 *.db
 *.sqlite
 *.sqlite3
-!backend/platform.db
 data/data/crawler.db
 data/crawler.db
 data/shadow_cookies.db
@@ -90,6 +91,26 @@ phan_anh_extracted/
 
 # Scripts & Report Generation
 scripts/
+!scripts/
+scripts/*
+!scripts/crawl_all_toeic.js
+!scripts/toeic_crawl_workflow.js
+!scripts/toeic_master_utils.js
+!scripts/integrate_toeic_master.js
+!scripts/integrate_master_practice.py
+!scripts/repair_practice_media.py
+!scripts/crawler_dauenglish/
+scripts/crawler_dauenglish/*
+!scripts/crawler_dauenglish/crawl_dauenglish.js
+!scripts/crawler_dauenglish/auth_session.js
+!scripts/crawler_dauenglish/rpc_rows.js
+!scripts/crawler_dauenglish/mock_checkpoint.js
+!scripts/crawler_dauenglish/practice_acquisition.js
+!scripts/crawler_tooich/
+scripts/crawler_tooich/*
+!scripts/crawler_tooich/crawl_practice.js
+!scripts/crawler_tooich/practice_scope.js
+!scripts/crawler_tooich/local_answer_recovery.js
 report_src/
 data/core/
 data/sites/
@@ -110,3 +131,25 @@ extract_template_*.py
 check_passages.py
 generate_thesis_report.py
 main_build_report.py
+backend/logs/
+# Source publication excludes binary course media and oversized generated data.
+data/data/media/
+data/data/dautoeic/
+data/data/study4/
+data/data/web_ready/practice_by_part/part7_practice.json
+*.mp3
+*.wav
+*.m4a
+*.ogg
+*.opus
+*.aac
+*.flac
+*.webm
+*.mp4
+*.jpg
+*.jpeg
+*.png
+*.webp
+*.gif
+*.svg
+*.avif

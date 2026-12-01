@@ -1,21 +1,53 @@
+from collections import defaultdict, deque
+from contextlib import contextmanager
 import json
 import asyncio
+import os
+import time
 from datetime import datetime, timedelta
-from typing import Dict, Set, Optional, List
+from typing import Any, Dict, Set, Optional, List
+
+import jwt
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import or_, and_, desc
+from sqlalchemy.exc import IntegrityError
 
 from database import get_db, SessionLocal
 import models
 from auth import get_current_user, get_current_user_optional, SECRET_KEY, ALGORITHM
-from jose import jwt, JWTError
-from timezone_utils import to_vn_datetime, to_iso_utc, format_vn_time, format_relative_time_vn
+from timezone_utils import utc_now, to_vn_datetime, to_iso_utc, format_vn_time, format_relative_time_vn
+from community_moderation import validate_content, sanitize_user_text
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
 
-# Online baseline count (realtime dynamic: 128 + len(active_connections))
-BASE_ONLINE_COUNT = 247
+
+@router.put('/community/messages/{message_id}/reaction')
+async def react_community(message_id: int, payload: dict, user=Depends(get_current_user), db: Session = Depends(get_db)):
+    from community_chat_interactions import EMOJIS, REMOVED, reactions
+    from security import log_security_event
+    row = db.get(models.CommunityChatMessage, message_id)
+    if row is None or row.content == REMOVED:
+        raise HTTPException(404, 'Tin nhắn không còn khả dụng.')
+    emoji = payload.get('emoji')
+    if emoji is not None and emoji not in EMOJIS:
+        raise HTTPException(422, 'Cảm xúc không hợp lệ.')
+    key = f'chat_reaction:{message_id}:{user.id}'
+    setting = db.query(models.SystemSetting).filter_by(key=key).first()
+    if setting is None:
+        setting = models.SystemSetting(key=key, value='')
+        db.add(setting)
+    changed = setting.value != (emoji or '')
+    setting.value = emoji or ''
+    db.commit()
+    if changed:
+        log_security_event('COMMUNITY_REACTION_UPDATED', user.id, {'message_id': message_id})
+    await manager.broadcast({'type': 'community_reaction', 'message_id': message_id})
+    return {'reactions': reactions(db, message_id, user.id)}
+
+MAX_WS_CONNECTIONS = int(os.getenv("MAX_WS_CONNECTIONS", "1000"))
+MAX_WS_PER_USER = int(os.getenv("MAX_WS_PER_USER", "10"))
+
 
 class ConnectionManager:
     def __init__(self):
@@ -23,15 +55,27 @@ class ConnectionManager:
         self.user_connections: Dict[int, Set[WebSocket]] = {}
         # anonymous or guest sockets
         self.guest_connections: Set[WebSocket] = set()
+        self._ws_rate_history: Dict[int, deque] = defaultdict(deque)
 
-    async def connect(self, websocket: WebSocket, user_id: Optional[int] = None):
-        await websocket.accept()
+    def _total_socket_count(self) -> int:
+        return sum(len(s) for s in self.user_connections.values()) + len(self.guest_connections)
+
+    async def connect(self, websocket: WebSocket, user_id: Optional[int] = None, accept: bool = True) -> bool:
+        if self._total_socket_count() >= MAX_WS_CONNECTIONS:
+            await websocket.close(code=1008)
+            return False
+        if user_id and len(self.user_connections.get(user_id, set())) >= MAX_WS_PER_USER:
+            await websocket.close(code=1008)
+            return False
+        if accept:
+            await websocket.accept()
         if user_id:
             if user_id not in self.user_connections:
                 self.user_connections[user_id] = set()
             self.user_connections[user_id].add(websocket)
         else:
             self.guest_connections.add(websocket)
+        return True
 
     def disconnect(self, websocket: WebSocket, user_id: Optional[int] = None):
         if user_id and user_id in self.user_connections:
@@ -39,35 +83,81 @@ class ConnectionManager:
             if not self.user_connections[user_id]:
                 del self.user_connections[user_id]
         self.guest_connections.discard(websocket)
+        self._ws_rate_history.pop(id(websocket), None)
 
     def get_online_user_ids(self) -> Set[int]:
         return set(self.user_connections.keys())
 
     def get_total_online(self) -> int:
-        return BASE_ONLINE_COUNT + len(self.user_connections) + len(self.guest_connections)
+        return len(self.user_connections) + len(self.guest_connections)
 
     async def send_to_user(self, user_id: int, message: dict):
-        if user_id in self.user_connections:
-            dead = set()
-            for ws in self.user_connections[user_id]:
-                try:
-                    await ws.send_json(message)
-                except Exception:
-                    dead.add(ws)
-            for ws in dead:
-                self.user_connections[user_id].discard(ws)
-
-    async def broadcast(self, message: dict):
-        all_conns = list(self.guest_connections)
-        for conns in self.user_connections.values():
-            all_conns.extend(conns)
-        for ws in all_conns:
+        conns = list(self.user_connections.get(user_id, ()))
+        if not conns:
+            return
+        dead = set()
+        for ws in conns:
             try:
                 await ws.send_json(message)
             except Exception:
-                pass
+                dead.add(ws)
+        if dead and user_id in self.user_connections:
+            for ws in dead:
+                self.user_connections[user_id].discard(ws)
+                self._ws_rate_history.pop(id(ws), None)
+            if not self.user_connections[user_id]:
+                self.user_connections.pop(user_id, None)
+
+    async def send_to_users(self, user_ids: Set[int], message: dict):
+        for uid in user_ids:
+            await self.send_to_user(uid, message)
+
+    def check_ws_rate_limit(self, conn_key: int, max_msgs: int = 15, window_sec: int = 10) -> bool:
+        now = time.time()
+        q = self._ws_rate_history[conn_key]
+        while q and q[0] <= now - window_sec:
+            q.popleft()
+        if len(q) >= max_msgs:
+            return False
+        q.append(now)
+        return True
+
+    async def broadcast(self, message: dict):
+        # Only broadcast live events to authenticated users (M-04)
+        all_conns = [
+            (uid, ws)
+            for uid, conns in list(self.user_connections.items())
+            for ws in list(conns)
+        ]
+        for uid, ws in all_conns:
+            try:
+                await ws.send_json(message)
+            except Exception:
+                self.disconnect(ws, uid)
 
 manager = ConnectionManager()
+
+def _is_allowed_ws_origin(origin: Optional[str]) -> bool:
+    if not origin:
+        return True
+    env_name = (os.getenv("ENVIRONMENT") or "development").strip().lower()
+    is_prod_like = env_name in ("production", "prod", "staging")
+    raw_cors = os.getenv("CORS_ALLOW_ORIGINS")
+    raw_allowed = os.getenv("ALLOWED_ORIGINS", "")
+    allowed: list[str] = []
+    if not is_prod_like and raw_cors is None:
+        from public_urls import development_origins
+
+        allowed.extend(development_origins())
+    if raw_cors:
+        allowed.extend(raw_cors.split(","))
+    if raw_allowed:
+        allowed.extend(raw_allowed.split(","))
+    norm = origin.rstrip("/").lower()
+    allowed_set = {a.strip().rstrip("/").lower() for a in allowed if a.strip()}
+    if "*" in allowed_set and not is_prod_like:
+        return True
+    return norm in allowed_set
 
 def authenticate_token(token: str, db: Session) -> Optional[models.User]:
     if not token:
@@ -76,126 +166,33 @@ def authenticate_token(token: str, db: Session) -> Optional[models.User]:
         clean_token = token.replace("Bearer ", "").strip()
         payload = jwt.decode(clean_token, SECRET_KEY, algorithms=[ALGORITHM])
         sub = payload.get("sub")
+        user = None
         if sub:
-            if str(sub).isdigit():
-                return db.query(models.User).filter(models.User.id == int(sub)).first()
-            return db.query(models.User).filter(models.User.email == str(sub)).first()
-        email = payload.get("email")
-        if email:
-            return db.query(models.User).filter(models.User.email == email).first()
-        return None
+            sub_str = str(sub).strip()
+            if sub_str.isascii() and sub_str.isdigit() and len(sub_str) <= 19 and int(sub_str) <= 9223372036854775807:
+                user = db.query(models.User).filter(models.User.id == int(sub_str)).first()
+            else:
+                user = db.query(models.User).filter(models.User.email == str(sub)).first()
+        elif payload.get("email"):
+            user = db.query(models.User).filter(models.User.email == payload.get("email")).first()
+        if not user or not getattr(user, "is_active", True):
+            return None
+        token_ver = payload.get("token_version")
+        if token_ver is None or token_ver != getattr(user, "token_version", 1):
+            return None
+        return user
     except Exception:
         return None
 
-# Active community learners for realistic online interaction
-ONLINE_COMMUNITY_MEMBERS = [
-    {
-        "id": 101,
-        "full_name": "Nguyễn Thu Hà",
-        "avatar_url": "https://images.unsplash.com/photo-1544005313-94ddf0286df2?w=150",
-        "target_score": 850,
-        "current_score": 790,
-        "role": "Top 1 Tuần này",
-        "is_online": True,
-        "last_active": "Vừa xong"
-    },
-    {
-        "id": 102,
-        "full_name": "Trần Minh Quân",
-        "avatar_url": "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150",
-        "target_score": 750,
-        "current_score": 680,
-        "role": "Thành viên tích cực",
-        "is_online": True,
-        "last_active": "1 phút trước"
-    },
-    {
-        "id": 103,
-        "full_name": "Lê Bảo Anh",
-        "avatar_url": "https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=150",
-        "target_score": 900,
-        "current_score": 845,
-        "role": "Chuyên gia Part 7",
-        "is_online": True,
-        "last_active": "Vừa xong"
-    },
-    {
-        "id": 104,
-        "full_name": "Phạm Hoàng Long",
-        "avatar_url": "https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=150",
-        "target_score": 650,
-        "current_score": 580,
-        "role": "Đang bứt phá",
-        "is_online": True,
-        "last_active": "3 phút trước"
-    },
-    {
-        "id": 105,
-        "full_name": "Vũ Mai Phương",
-        "avatar_url": "https://images.unsplash.com/photo-1438761681033-6461ffad8d80?w=150",
-        "target_score": 800,
-        "current_score": 725,
-        "role": "Chiến thần Chép chính tả",
-        "is_online": True,
-        "last_active": "5 phút trước"
-    }
-]
+# Active community learners live state comes only from real DB users and WS connections.
+ONLINE_COMMUNITY_MEMBERS = []
 
 
 # -------------------------------------------------------------
 # Community Public Chat Messages (Database Persisted - Group B)
 # -------------------------------------------------------------
 def ensure_seed_community_messages(db: Session):
-    count = db.query(models.CommunityChatMessage).count()
-    if count == 0:
-        seeds = [
-            {
-                "sender_id": 902,
-                "sender_name": "Trung",
-                "sender_avatar": "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150",
-                "reply_to_json": json.dumps({"sender_name": "Thiên Duy", "content": "Em cũng mua khóa pre trọn đời từ web trước rồi ạ, em liên hệ qua đâu để được hỗ trợ vậy ạ?"}, ensure_ascii=False),
-                "content": "trên menu có nút liên hệ á bạn",
-                "created_at": datetime.utcnow() - timedelta(hours=2)
-            },
-            {
-                "sender_id": 903,
-                "sender_name": "Thái Đỗ",
-                "sender_avatar": "",
-                "reply_to_json": None,
-                "content": "dạ em mua khóa pro web trước giờ có cần liên hệ để khôi phục hay đợi cập nhập ạ?",
-                "created_at": datetime.utcnow() - timedelta(hours=2)
-            },
-            {
-                "sender_id": 902,
-                "sender_name": "Trung",
-                "sender_avatar": "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150",
-                "reply_to_json": None,
-                "content": "các bạn ko vội chờ tầm 1 tuần nữa mình khôi phục lại hết nha",
-                "created_at": datetime.utcnow() - timedelta(hours=1)
-            },
-            {
-                "sender_id": 904,
-                "sender_name": "Phạm Đình Trung",
-                "sender_avatar": "",
-                "reply_to_json": None,
-                "content": "website có thể phát triển thêm chức năng luyện nói được không ạ.",
-                "created_at": datetime.utcnow() - timedelta(hours=1)
-            }
-        ]
-        for s in seeds:
-            msg = models.CommunityChatMessage(
-                sender_id=s["sender_id"],
-                sender_name=s["sender_name"],
-                sender_avatar=s["sender_avatar"],
-                reply_to_json=s["reply_to_json"],
-                content=s["content"],
-                created_at=s["created_at"]
-            )
-            db.add(msg)
-        try:
-            db.commit()
-        except Exception:
-            db.rollback()
+    return
 
 @router.get("/community/messages")
 def get_community_messages(
@@ -203,14 +200,25 @@ def get_community_messages(
     db: Session = Depends(get_db)
 ):
     ensure_seed_community_messages(db)
-    messages = db.query(models.CommunityChatMessage).order_by(
-        models.CommunityChatMessage.created_at.asc()
-    ).all()
+    messages = list(reversed(
+        db.query(models.CommunityChatMessage).order_by(
+            models.CommunityChatMessage.created_at.desc(),
+            models.CommunityChatMessage.id.desc(),
+        ).limit(200).all()
+    ))
 
-    now = datetime.utcnow()
-    users_map = {u.id: u for u in db.query(models.User).all()}
+    now = utc_now()
+    sender_ids = {m.sender_id for m in messages if m.sender_id}
+    users_map = {
+        u.id: u for u in db.query(models.User).filter(models.User.id.in_(sender_ids)).all()
+    } if sender_ids else {}
+    from community_chat_interactions import REMOVED, batch_visible_replies, batch_reactions
+    resolved_replies = batch_visible_replies(db, [m.reply_to_json for m in messages])
+    active_msg_ids = [m.id for m in messages if m.content != REMOVED]
+    reactions_by_msg = batch_reactions(db, active_msg_ids, user.id if user else None)
+
     results = []
-    for m in messages:
+    for idx, m in enumerate(messages):
         diff = now - (m.created_at or now)
         if diff.total_seconds() < 60:
             time_str = "Vừa xong"
@@ -221,32 +229,33 @@ def get_community_messages(
         else:
             time_str = format_vn_time(m.created_at, "%d/%m %H:%M") if m.created_at else ""
 
-        reply_obj = None
-        if m.reply_to_json:
-            try:
-                reply_obj = json.loads(m.reply_to_json)
-            except Exception:
-                pass
+        reply_obj = resolved_replies[idx]
 
         s_name = m.sender_name
         s_avatar = m.sender_avatar
-        if m.sender_id and m.sender_id in users_map:
-            u_obj = users_map[m.sender_id]
+        u_obj = users_map.get(m.sender_id) if m.sender_id else None
+        if u_obj:
             if u_obj.full_name:
                 s_name = u_obj.full_name
             if u_obj.avatar_url:
                 s_avatar = u_obj.avatar_url
+
+        is_admin = bool(u_obj and u_obj.role == 'admin')
+        sender_role = u_obj.role if u_obj else 'student'
 
         results.append({
             "id": m.id,
             "sender_id": m.sender_id,
             "sender_name": s_name,
             "sender_avatar": s_avatar,
+            "is_admin": is_admin,
+            "sender_role": sender_role,
             "reply_to": reply_obj,
             "content": m.content,
             "created_at": time_str,
             "created_at_raw": to_iso_utc(m.created_at),
-            "is_mine": (user and m.sender_id == user.id) if user else False
+            "is_mine": (user and m.sender_id == user.id) if user else False,
+            "reactions": reactions_by_msg.get(m.id, []) if m.content != REMOVED else []
         })
 
     return {
@@ -254,21 +263,65 @@ def get_community_messages(
         "messages": results
     }
 
+def _sanitize_reply_to(reply_to: Any) -> Optional[dict]:
+    if not isinstance(reply_to, dict):
+        return None
+    raw_id = reply_to.get("id")
+    clean_id = None
+    if isinstance(raw_id, int) and not isinstance(raw_id, bool) and 1 <= raw_id <= 9223372036854775807:
+        clean_id = raw_id
+    elif isinstance(raw_id, str) and raw_id.strip().isascii() and raw_id.strip().isdigit():
+        val = int(raw_id.strip())
+        if 1 <= val <= 9223372036854775807:
+            clean_id = val
+    sender_name = sanitize_user_text(reply_to.get("sender_name"))[:120]
+    content = sanitize_user_text(reply_to.get("content"))[:500]
+    if clean_id is None and not content:
+        return None
+    out = {"sender_name": sender_name, "content": content}
+    if clean_id is not None:
+        out["id"] = clean_id
+    return out
+
+
+def _parse_int_id(val, label: str, required: bool = False):
+    if val is None or val == "":
+        if required:
+            raise HTTPException(status_code=400, detail=f"Thiếu {label}")
+        return None
+    if isinstance(val, bool):
+        raise HTTPException(status_code=400, detail=f"{label} phải là số nguyên.")
+    try:
+        parsed = int(val)
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=400, detail=f"{label} phải là số nguyên.")
+    if parsed < 1 or parsed > 9223372036854775807:
+        raise HTTPException(status_code=400, detail=f"{label} không hợp lệ hoặc vượt quá giới hạn.")
+    return parsed
+
+
 @router.post("/community/messages")
 async def send_community_message(
     payload: dict,
     user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    content = (payload.get("content") or "").strip()
+    raw_content = payload.get("content")
+    if raw_content is not None and not isinstance(raw_content, str):
+        raise HTTPException(status_code=400, detail="Nội dung tin nhắn phải là chuỗi ký tự")
+    content = sanitize_user_text(raw_content)
     if not content:
         raise HTTPException(status_code=400, detail="Nội dung tin nhắn không được để trống")
+    validate_content(content, field_label="Tin nhắn cộng đồng")
 
     sender_name = user.full_name
     sender_avatar = user.avatar_url or ""
     sender_id = user.id
 
-    reply_to = payload.get("reply_to")
+    raw_reply_to = payload.get("reply_to")
+    if raw_reply_to is not None and not isinstance(raw_reply_to, dict):
+        raise HTTPException(status_code=400, detail="Thông tin reply_to không hợp lệ")
+    reply_to = _sanitize_reply_to(raw_reply_to)
     reply_to_json = json.dumps(reply_to, ensure_ascii=False) if reply_to else None
 
     db_msg = models.CommunityChatMessage(
@@ -277,17 +330,22 @@ async def send_community_message(
         sender_avatar=sender_avatar,
         reply_to_json=reply_to_json,
         content=content,
-        created_at=datetime.utcnow()
+        created_at=utc_now()
     )
     db.add(db_msg)
     db.commit()
     db.refresh(db_msg)
+    from security import log_security_event
+    log_security_event('COMMUNITY_MESSAGE_SENT', sender_id, {'message_id': db_msg.id})
 
+    is_admin = (user.role == 'admin')
     new_msg = {
         "id": db_msg.id,
         "sender_id": sender_id,
         "sender_name": sender_name,
         "sender_avatar": sender_avatar,
+        "is_admin": is_admin,
+        "sender_role": user.role,
         "reply_to": reply_to,
         "content": content,
         "created_at": "Vừa xong",
@@ -306,28 +364,253 @@ async def send_community_message(
 
     return new_msg
 
-@router.get("/online-users")
-def get_online_users(db: Session = Depends(get_db)):
-    # Query real registered users
-    real_users = db.query(models.User).filter(models.User.is_active == True).limit(20).all()
-    user_list = []
-    
-    # Include sample online learners
-    user_list.extend(ONLINE_COMMUNITY_MEMBERS)
 
-    # Append real users
+# -----------------------------------------------------------------------------
+# Study Group Chat Endpoints
+# -----------------------------------------------------------------------------
+def ensure_seed_group_messages(db: Session, group_id: int, group_name: str, target_score: str):
+    count = db.query(models.GroupChatMessage).filter(models.GroupChatMessage.group_id == group_id).count()
+    if count == 0:
+        welcome_msg = models.GroupChatMessage(
+            group_id=group_id,
+            sender_id=None,
+            sender_name="Hệ thống TOEIC Master",
+            sender_avatar="",
+            content=f"Chào mừng các bạn đến với nhóm '{group_name}'! Hãy cùng trao đổi kiến thức và mục tiêu {target_score} nhé.",
+            created_at=utc_now(),
+        )
+        try:
+            db.add(welcome_msg)
+            db.commit()
+        except Exception:
+            db.rollback()
+
+
+@router.get("/groups/{group_id}/messages")
+def get_group_messages(
+    group_id: int,
+    user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    grp = db.query(models.StudyGroup).filter(models.StudyGroup.id == group_id).first()
+    if not grp:
+        raise HTTPException(status_code=404, detail="Nhóm học không tồn tại")
+
+    messages = list(reversed(
+        db.query(models.GroupChatMessage).filter(
+            models.GroupChatMessage.group_id == group_id
+        ).order_by(
+            models.GroupChatMessage.created_at.desc(),
+            models.GroupChatMessage.id.desc(),
+        ).limit(200).all()
+    ))
+
+    now = utc_now()
+    sender_ids = {m.sender_id for m in messages if m.sender_id}
+    users_map = {
+        u.id: u for u in db.query(models.User).filter(models.User.id.in_(sender_ids)).all()
+    } if sender_ids else {}
+    results = []
+    for m in messages:
+        diff = now - (m.created_at or now)
+        if diff.total_seconds() < 60:
+            time_str = "Vừa xong"
+        elif diff.total_seconds() < 3600:
+            time_str = f"{int(diff.total_seconds() / 60)} phút trước"
+        elif diff.total_seconds() < 86400:
+            time_str = f"khoảng {int(diff.total_seconds() / 3600)} giờ trước"
+        else:
+            time_str = format_vn_time(m.created_at, "%d/%m %H:%M") if m.created_at else ""
+
+        s_name = m.sender_name
+        s_avatar = m.sender_avatar
+        u_obj = users_map.get(m.sender_id) if m.sender_id else None
+        if u_obj:
+            if u_obj.full_name:
+                s_name = u_obj.full_name
+            if u_obj.avatar_url:
+                s_avatar = u_obj.avatar_url
+
+        is_admin = bool(u_obj and u_obj.role == 'admin')
+        sender_role = u_obj.role if u_obj else 'student'
+
+        reply_obj = None
+        if m.reply_to_json:
+            try:
+                parsed_reply = json.loads(m.reply_to_json)
+                reply_obj = _sanitize_reply_to(parsed_reply) if isinstance(parsed_reply, dict) else None
+            except (ValueError, TypeError):
+                reply_obj = None
+
+        results.append({
+            "id": m.id,
+            "group_id": m.group_id,
+            "sender_id": m.sender_id,
+            "sender_name": s_name,
+            "sender_avatar": s_avatar,
+            "is_admin": is_admin,
+            "sender_role": sender_role,
+            "reply_to": reply_obj,
+            "content": m.content,
+            "created_at": time_str,
+            "created_at_raw": to_iso_utc(m.created_at),
+            "is_mine": (user and m.sender_id == user.id) if user else False
+        })
+
+    if not results:
+        results.append({
+            "id": 0,
+            "group_id": group_id,
+            "sender_id": None,
+            "sender_name": "Hệ thống TOEIC Master",
+            "sender_avatar": "",
+            "is_admin": True,
+            "sender_role": "admin",
+            "reply_to": None,
+            "content": f"Chào mừng các bạn đến với nhóm '{grp.name}'! Hãy cùng trao đổi kiến thức và mục tiêu {grp.target_score or 'TOEIC'} nhé.",
+            "created_at": "Vừa xong",
+            "created_at_raw": None,
+            "is_mine": False,
+        })
+
+    is_user_member = False
+    if user:
+        is_user_member = db.query(models.StudyGroupMember).filter(
+            models.StudyGroupMember.group_id == group_id,
+            models.StudyGroupMember.user_id == user.id
+        ).first() is not None
+
+    return {
+        "group": {
+            "id": grp.id,
+            "name": grp.name,
+            "description": grp.description,
+            "target_score": grp.target_score,
+            "members_count": grp.members_count or 1,
+            "active_online": grp.active_online or 1,
+            "schedule_info": grp.schedule_info,
+            "is_joined": is_user_member
+        },
+        "total": len(results),
+        "messages": results
+    }
+
+
+@router.post("/groups/{group_id}/messages")
+async def send_group_message(
+    group_id: int,
+    payload: dict,
+    user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    grp = db.query(models.StudyGroup).filter(models.StudyGroup.id == group_id).first()
+    if not grp:
+        raise HTTPException(status_code=404, detail="Nhóm học không tồn tại")
+
+    raw_content = payload.get("content")
+    if raw_content is not None and not isinstance(raw_content, str):
+        raise HTTPException(status_code=400, detail="Nội dung tin nhắn phải là chuỗi ký tự")
+    content = sanitize_user_text(raw_content)
+    if not content:
+        raise HTTPException(status_code=400, detail="Nội dung tin nhắn không được để trống")
+    validate_content(content, field_label="Tin nhắn cộng đồng")
+
+    # Auto join user to study group if not joined yet
+    existing_member = db.query(models.StudyGroupMember).filter(
+        models.StudyGroupMember.group_id == group_id,
+        models.StudyGroupMember.user_id == user.id
+    ).first()
+    if not existing_member:
+        try:
+            new_m = models.StudyGroupMember(group_id=group_id, user_id=user.id, role="member")
+            db.add(new_m)
+            db.flush()
+            grp.members_count = db.query(models.StudyGroupMember).filter(
+                models.StudyGroupMember.group_id == group_id
+            ).count()
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            grp = db.query(models.StudyGroup).filter(models.StudyGroup.id == group_id).first()
+            if not grp:
+                raise HTTPException(status_code=404, detail="Nhóm học không tồn tại")
+
+    raw_reply_to = payload.get("reply_to")
+    if raw_reply_to is not None and not isinstance(raw_reply_to, dict):
+        raise HTTPException(status_code=400, detail="Thông tin reply_to không hợp lệ")
+    reply_to = _sanitize_reply_to(raw_reply_to)
+    reply_to_json = json.dumps(reply_to, ensure_ascii=False) if reply_to else None
+
+    db_msg = models.GroupChatMessage(
+        group_id=group_id,
+        sender_id=user.id,
+        sender_name=user.full_name,
+        sender_avatar=user.avatar_url or "",
+        reply_to_json=reply_to_json,
+        content=content,
+        created_at=utc_now()
+    )
+    db.add(db_msg)
+    db.commit()
+    db.refresh(db_msg)
+
+    is_admin = (user.role == 'admin')
+    new_msg = {
+        "id": db_msg.id,
+        "group_id": group_id,
+        "sender_id": user.id,
+        "sender_name": user.full_name,
+        "sender_avatar": user.avatar_url or "",
+        "is_admin": is_admin,
+        "sender_role": user.role,
+        "reply_to": reply_to,
+        "content": content,
+        "created_at": "Vừa xong",
+        "created_at_raw": to_iso_utc(db_msg.created_at),
+        "is_mine": True
+    }
+
+    # Send only to active WebSocket connections of group members
+    broadcast_payload = {
+        "type": "group_message",
+        "group_id": group_id,
+        "message": {
+            **new_msg,
+            "is_mine": False
+        }
+    }
+    member_ids = {
+        row[0] for row in db.query(models.StudyGroupMember.user_id).filter(
+            models.StudyGroupMember.group_id == group_id
+        ).all() if row[0] != user.id
+    }
+    await manager.send_to_users(member_ids, broadcast_payload)
+
+    return new_msg
+
+
+@router.get("/online-users")
+def get_online_users(
+    user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    online_ids = manager.get_online_user_ids()
+    real_users = db.query(models.User).filter(
+        models.User.is_active.is_(True),
+        models.User.id.in_(online_ids),
+        models.User.id != user.id,
+        models.User.role != "admin",
+    ).order_by(models.User.id).limit(20).all()
+    user_list = []
+
     for u in real_users:
-        if not any(m["id"] == u.id for m in user_list):
-            user_list.append({
-                "id": u.id,
-                "full_name": u.full_name,
-                "avatar_url": u.avatar_url or "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150",
-                "target_score": u.profile.target_score if u.profile else 700,
-                "current_score": u.profile.current_score if u.profile else 500,
-                "role": "Học viên",
-                "is_online": u.id in manager.get_online_user_ids() or True,
-                "last_active": "Vừa xong"
-            })
+        user_list.append({
+            "id": u.id,
+            "full_name": u.full_name,
+            "avatar_url": u.avatar_url or "",
+            "is_online": True,
+            "last_active": "Đang hoạt động",
+        })
 
     total_count = manager.get_total_online()
     return {
@@ -337,31 +620,7 @@ def get_online_users(db: Session = Depends(get_db)):
     }
 
 def ensure_initial_seed_messages(user_id: int, db: Session):
-    # Check if user has any messages
-    count = db.query(models.PrivateMessage).filter(
-        or_(models.PrivateMessage.sender_id == user_id, models.PrivateMessage.recipient_id == user_id)
-    ).count()
-
-    if count == 0:
-        # Seed 2 realistic initial messages from active learners
-        # Ensure dummy user records exist or create message records
-        seeds = [
-            (101, "Chào bạn! Hôm nay bạn luyện Part 5 được bao nhiêu điểm rồi?", False, 15),
-            (102, "Mình vừa làm thử đề ETS 2024 Test 1 được 765 điểm, có câu 135 bẫy ngữ pháp khá hay!", False, 5)
-        ]
-        for sender_id, text, is_read, minutes_ago in seeds:
-            msg = models.PrivateMessage(
-                sender_id=sender_id,
-                recipient_id=user_id,
-                content=text,
-                is_read=is_read,
-                created_at=datetime.utcnow() - timedelta(minutes=minutes_ago)
-            )
-            db.add(msg)
-        try:
-            db.commit()
-        except Exception:
-            db.rollback()
+    return
 
 @router.get("/conversations")
 def get_conversations(
@@ -373,7 +632,7 @@ def get_conversations(
     # Query all messages involving current user
     messages = db.query(models.PrivateMessage).filter(
         or_(models.PrivateMessage.sender_id == user.id, models.PrivateMessage.recipient_id == user.id)
-    ).order_by(models.PrivateMessage.created_at.desc()).all()
+    ).order_by(models.PrivateMessage.created_at.desc()).limit(1000).all()
 
     threads = {}
     for m in messages:
@@ -390,28 +649,33 @@ def get_conversations(
         if m.recipient_id == user.id and not m.is_read:
             threads[other_id]["unread_count"] += 1
 
-    # Enrich threads with user details
+    # Enrich threads with real DB user details (batched)
     results = []
+    online_ids = manager.get_online_user_ids()
+    other_ids = list(threads.keys())
+    users_by_id = (
+        {
+            u.id: u
+            for u in db.query(models.User)
+            .options(joinedload(models.User.profile))
+            .filter(models.User.id.in_(other_ids))
+            .all()
+        }
+        if other_ids
+        else {}
+    )
     for other_id, thread in threads.items():
-        # Check ONLINE_COMMUNITY_MEMBERS
-        mock_u = next((u for u in ONLINE_COMMUNITY_MEMBERS if u["id"] == other_id), None)
-        if mock_u:
-            thread["full_name"] = mock_u["full_name"]
-            thread["avatar_url"] = mock_u["avatar_url"]
-            thread["target_score"] = mock_u["target_score"]
-            thread["is_online"] = True
+        db_u = users_by_id.get(other_id)
+        if db_u:
+            thread["full_name"] = db_u.full_name
+            thread["avatar_url"] = db_u.avatar_url or ""
+            thread["target_score"] = db_u.profile.target_score if db_u.profile else 750
+            thread["is_online"] = other_id in online_ids
         else:
-            db_u = db.query(models.User).filter(models.User.id == other_id).first()
-            if db_u:
-                thread["full_name"] = db_u.full_name
-                thread["avatar_url"] = db_u.avatar_url or "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150"
-                thread["target_score"] = db_u.profile.target_score if db_u.profile else 750
-                thread["is_online"] = other_id in manager.get_online_user_ids()
-            else:
-                thread["full_name"] = f"Học viên #{other_id}"
-                thread["avatar_url"] = "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150"
-                thread["target_score"] = 700
-                thread["is_online"] = False
+            thread["full_name"] = f"Học viên #{other_id}"
+            thread["avatar_url"] = ""
+            thread["target_score"] = 700
+            thread["is_online"] = False
 
         results.append(thread)
 
@@ -431,16 +695,13 @@ def get_messages(
 ):
     ensure_initial_seed_messages(user.id, db)
 
-    # Automatically mark unread incoming messages from other_user_id as read
-    unreads = db.query(models.PrivateMessage).filter(
+    # Automatically mark unread incoming messages from other_user_id as read (bulk update)
+    updated_unreads = db.query(models.PrivateMessage).filter(
         models.PrivateMessage.sender_id == other_user_id,
         models.PrivateMessage.recipient_id == user.id,
         models.PrivateMessage.is_read == False
-    ).all()
-    for u in unreads:
-        u.is_read = True
-        u.read_at = datetime.utcnow()
-    if unreads:
+    ).update({"is_read": True, "read_at": utc_now()}, synchronize_session=False)
+    if updated_unreads:
         db.commit()
 
     messages = db.query(models.PrivateMessage).filter(
@@ -448,28 +709,26 @@ def get_messages(
             and_(models.PrivateMessage.sender_id == user.id, models.PrivateMessage.recipient_id == other_user_id),
             and_(models.PrivateMessage.sender_id == other_user_id, models.PrivateMessage.recipient_id == user.id)
         )
-    ).order_by(models.PrivateMessage.created_at.asc()).all()
+    ).order_by(models.PrivateMessage.created_at.desc(), models.PrivateMessage.id.desc()).limit(200).all()[::-1]
 
     # Recipient profile info
-    other_u = next((u for u in ONLINE_COMMUNITY_MEMBERS if u["id"] == other_user_id), None)
-    if not other_u:
-        db_u = db.query(models.User).filter(models.User.id == other_user_id).first()
-        if db_u:
-            other_u = {
-                "id": db_u.id,
-                "full_name": db_u.full_name,
-                "avatar_url": db_u.avatar_url,
-                "target_score": db_u.profile.target_score if db_u.profile else 700,
-                "is_online": db_u.id in manager.get_online_user_ids()
-            }
-        else:
-            other_u = {
-                "id": other_user_id,
-                "full_name": f"Học viên #{other_user_id}",
-                "avatar_url": "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150",
-                "target_score": 700,
-                "is_online": True
-            }
+    db_u = db.query(models.User).filter(models.User.id == other_user_id).first()
+    if db_u:
+        other_u = {
+            "id": db_u.id,
+            "full_name": db_u.full_name,
+            "avatar_url": db_u.avatar_url,
+            "target_score": db_u.profile.target_score if db_u.profile else 700,
+            "is_online": db_u.id in manager.get_online_user_ids()
+        }
+    else:
+        other_u = {
+            "id": other_user_id,
+            "full_name": f"Học viên #{other_user_id}",
+            "avatar_url": "",
+            "target_score": 700,
+            "is_online": False
+        }
 
     formatted = []
     sender_ids = {m.sender_id for m in messages if m.sender_id} | {user.id, other_user_id}
@@ -485,9 +744,8 @@ def get_messages(
             s_name = user.full_name
             s_avatar = user.avatar_url or ""
         else:
-            seed_mem = next((cm for cm in ONLINE_COMMUNITY_MEMBERS if cm["id"] == m.sender_id), None)
-            s_name = seed_mem["full_name"] if seed_mem else f"Học viên #{m.sender_id}"
-            s_avatar = seed_mem["avatar_url"] if seed_mem else ""
+            s_name = f"Học viên #{m.sender_id}"
+            s_avatar = ""
 
         formatted.append({
             "id": m.id,
@@ -508,6 +766,21 @@ def get_messages(
         "messages": formatted
     }
 
+def _can_send_private_message(db: Session, sender_id: int, recipient_id: int) -> bool:
+    if sender_id == recipient_id:
+        return False
+    accounts = (sender_id, recipient_id)
+    return db.query(models.Friendship.id).join(
+        models.User, models.User.id == recipient_id,
+    ).filter(
+        models.Friendship.user_id.in_(accounts),
+        models.Friendship.friend_id.in_(accounts),
+        models.Friendship.user_id != models.Friendship.friend_id,
+        models.Friendship.status == "accepted",
+        models.User.is_active.is_(True),
+    ).first() is not None
+
+
 @router.post("/conversations/{other_user_id}/send")
 async def send_message(
     other_user_id: int,
@@ -515,20 +788,35 @@ async def send_message(
     user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    content = (data.get("content") or "").strip()
+    raw_content = data.get("content")
+    if raw_content is not None and not isinstance(raw_content, str):
+        raise HTTPException(status_code=400, detail="Nội dung tin nhắn phải là chuỗi ký tự")
+    content = sanitize_user_text(raw_content)
     if not content:
         raise HTTPException(status_code=400, detail="Nội dung tin nhắn không được để trống")
+    validate_content(content, field_label="Tin nhắn riêng")
+
+    target_user = db.query(models.User).filter(
+        models.User.id == other_user_id,
+        models.User.is_active == True
+    ).first()
+    if not target_user:
+        raise HTTPException(status_code=404, detail="Không tìm thấy người nhận")
+    if not _can_send_private_message(db, user.id, other_user_id):
+        raise HTTPException(status_code=403, detail="Bạn chỉ có thể nhắn tin với người đã kết bạn.")
 
     new_msg = models.PrivateMessage(
         sender_id=user.id,
         recipient_id=other_user_id,
         content=content,
         is_read=False,
-        created_at=datetime.utcnow()
+        created_at=utc_now()
     )
     db.add(new_msg)
     db.commit()
     db.refresh(new_msg)
+    from security import log_security_event
+    log_security_event('PRIVATE_MESSAGE_SENT', user.id, {'message_id': new_msg.id, 'recipient_id': other_user_id})
 
     payload = {
         "type": "new_message",
@@ -548,64 +836,17 @@ async def send_message(
     # Notify recipient via WebSocket if online
     await manager.send_to_user(other_user_id, payload)
 
-    # Auto-reply simulation for sample AI learners (if user is chatting with 101, 102...)
-    if other_user_id in (101, 102, 103, 104, 105):
-        async def delayed_reply():
-            await asyncio.sleep(2)
-            replies = {
-                101: "Cảm ơn bạn đã nhắn tin! Hôm nay mình đang ôn các collocation Part 5, có mẹo nào hay chia sẻ cùng nhé!",
-                102: "Chúc bạn luyện thi đạt điểm cao! Nếu cần thảo luận câu khó cứ nhắn mình nhé.",
-                103: "Đoạn văn Part 7 cần kỹ năng skim và scan nhanh, bạn thử áp dụng phương pháp đọc câu hỏi trước chưa?",
-                104: "Mình đang cố gắng nâng band 650 mục tiêu ra trường. Cùng cố gắng nhé!",
-                105: "Chép chính tả giúp phản xạ nghe các âm nối (linking sounds) cực kỳ hiệu quả đấy bạn!"
-            }
-            reply_text = replies.get(other_user_id, "Cảm ơn bạn! Cùng cố gắng ôn tập nhé!")
-            reply_db = SessionLocal()
-            try:
-                reply_msg = models.PrivateMessage(
-                    sender_id=other_user_id,
-                    recipient_id=user.id,
-                    content=reply_text,
-                    is_read=False,
-                    created_at=datetime.utcnow()
-                )
-                reply_db.add(reply_msg)
-                reply_db.commit()
-                reply_db.refresh(reply_msg)
-                
-                other_info = next((u for u in ONLINE_COMMUNITY_MEMBERS if u["id"] == other_user_id), None)
-                reply_payload = {
-                    "type": "new_message",
-                    "message": {
-                        "id": reply_msg.id,
-                        "sender_id": other_user_id,
-                        "sender_name": other_info["full_name"] if other_info else "Học viên",
-                        "sender_avatar": other_info["avatar_url"] if other_info else "",
-                        "recipient_id": user.id,
-                        "content": reply_msg.content,
-                        "is_read": False,
-                        "created_at": format_vn_time(reply_msg.created_at, "%H:%M"),
-                        "created_at_raw": to_iso_utc(reply_msg.created_at)
-                    }
-                }
-                await manager.send_to_user(user.id, reply_payload)
-            except Exception:
-                pass
-            finally:
-                reply_db.close()
-
-        asyncio.create_task(delayed_reply())
-
     return payload["message"]
 
 @router.post("/typing")
 async def send_typing(
     data: dict,
-    user: models.User = Depends(get_current_user)
+    user: models.User = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ):
-    recipient_id = data.get("recipient_id")
-    is_typing = data.get("is_typing", True)
-    if recipient_id:
+    recipient_id = _parse_int_id(data.get("recipient_id"), "recipient_id")
+    is_typing = bool(data.get("is_typing", True))
+    if recipient_id and _can_send_private_message(db, user.id, recipient_id):
         await manager.send_to_user(recipient_id, {
             "type": "typing",
             "sender_id": user.id,
@@ -620,17 +861,14 @@ async def mark_messages_read(
     user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    sender_id = data.get("sender_id")
+    sender_id = _parse_int_id(data.get("sender_id"), "sender_id")
     if sender_id:
-        unreads = db.query(models.PrivateMessage).filter(
+        updated_unreads = db.query(models.PrivateMessage).filter(
             models.PrivateMessage.sender_id == sender_id,
             models.PrivateMessage.recipient_id == user.id,
             models.PrivateMessage.is_read == False
-        ).all()
-        for u in unreads:
-            u.is_read = True
-            u.read_at = datetime.utcnow()
-        if unreads:
+        ).update({"is_read": True, "read_at": utc_now()}, synchronize_session=False)
+        if updated_unreads:
             db.commit()
             await manager.send_to_user(sender_id, {
                 "type": "messages_read",
@@ -638,28 +876,78 @@ async def mark_messages_read(
             })
     return {"status": "ok"}
 
+@contextmanager
+def _ws_db_scope(websocket: WebSocket):
+    """Open a short-lived DB session respecting FastAPI dependency overrides without pinning a pool slot."""
+    dep = websocket.app.dependency_overrides.get(get_db, get_db)
+    gen = dep()
+    db_sess = next(gen)
+    try:
+        yield db_sess
+    finally:
+        try:
+            next(gen)
+        except StopIteration:
+            pass
+        except Exception:
+            try:
+                db_sess.close()
+            except Exception:
+                pass
+
+
+def _extract_ws_user_info(u: Optional[models.User]) -> Optional[Dict[str, Any]]:
+    if not u:
+        return None
+    return {
+        "id": u.id,
+        "full_name": u.full_name or "Học viên",
+        "avatar_url": u.avatar_url or "",
+        "role": u.role or "student",
+    }
+
+
 @router.websocket("/ws")
 async def chat_websocket(
     websocket: WebSocket,
-    token: Optional[str] = Query(None),
-    db: Session = Depends(get_db)
 ):
-    user = authenticate_token(token, db) if token else None
-    user_id = user.id if user else None
+    origin = websocket.headers.get("origin")
+    if not _is_allowed_ws_origin(origin):
+        await websocket.close(code=1008)
+        return
 
-    await manager.connect(websocket, user_id)
-    # Broadcast updated online count
-    await manager.broadcast({
+    user_info: Optional[Dict[str, Any]] = None
+    token = websocket.cookies.get("access_token")
+    if token:
+        with _ws_db_scope(websocket) as ws_db:
+            user_info = _extract_ws_user_info(authenticate_token(token, ws_db))
+    user_id = user_info["id"] if user_info else None
+
+    connected = await manager.connect(websocket, user_id)
+    if not connected:
+        return
+    online_pkt = {
         "type": "online_count",
         "total_online": manager.get_total_online()
-    })
+    }
+    if not user_id:
+        await websocket.send_json(online_pkt)
+    await manager.broadcast(online_pkt)
 
     try:
         while True:
             raw_text = await websocket.receive_text()
+            if len(raw_text) > 32768:
+                await websocket.send_json({"type": "error", "message": "Tin nhắn vượt quá kích thước cho phép."})
+                continue
+            if not manager.check_ws_rate_limit(id(websocket)):
+                await websocket.send_json({"type": "error", "message": "Gửi quá nhanh, vui lòng chậm lại."})
+                continue
             try:
                 data = json.loads(raw_text)
             except Exception:
+                continue
+            if not isinstance(data, dict):
                 continue
 
             event_type = data.get("type")
@@ -669,38 +957,88 @@ async def chat_websocket(
 
             elif event_type == "authenticate":
                 auth_tok = data.get("token")
-                authed_u = authenticate_token(auth_tok, db)
-                if authed_u:
-                    user = authed_u
-                    user_id = authed_u.id
-                    manager.disconnect(websocket, None)
-                    await manager.connect(websocket, user_id)
+                authed_info: Optional[Dict[str, Any]] = None
+                if isinstance(auth_tok, str) and auth_tok.strip():
+                    with _ws_db_scope(websocket) as ws_db:
+                        authed_info = _extract_ws_user_info(authenticate_token(auth_tok, ws_db))
+                if authed_info:
+                    old_user_id = user_id
+                    user_info = authed_info
+                    user_id = authed_info["id"]
+                    manager.disconnect(websocket, old_user_id)
+                    if not await manager.connect(websocket, user_id, accept=False):
+                        return
                     await websocket.send_json({"type": "authenticated", "user_id": user_id})
+                    await manager.broadcast({"type": "online_count", "total_online": manager.get_total_online()})
+                else:
+                    await websocket.send_json({"type": "error", "message": "Phiên đăng nhập không hợp lệ hoặc đã hết hạn."})
 
             elif event_type == "community_message":
-                if not user_id or not user:
+                if not user_id or not user_info:
                     await websocket.send_json({"type": "error", "message": "Vui lòng đăng nhập để gửi tin nhắn"})
                     continue
-                text_content = (data.get("content") or "").strip()
+                raw_content = data.get("content")
+                if not isinstance(raw_content, str):
+                    await websocket.send_json({"type": "error", "message": "Nội dung tin nhắn phải là chuỗi ký tự."})
+                    continue
+                text_content = sanitize_user_text(raw_content[:4000])
                 if text_content:
+                    try:
+                        validate_content(text_content, field_label="Tin nhắn cộng đồng")
+                    except HTTPException as exc:
+                        await websocket.send_json({"type": "error", "message": exc.detail})
+                        continue
+                    raw_reply = data.get("reply_to")
+                    reply_to = _sanitize_reply_to(raw_reply) if isinstance(raw_reply, dict) else None
+                    reply_to_json = json.dumps(reply_to, ensure_ascii=False) if reply_to else None
+                    with _ws_db_scope(websocket) as ws_db:
+                        db_msg = models.CommunityChatMessage(
+                            sender_id=user_info["id"],
+                            sender_name=user_info["full_name"],
+                            sender_avatar=user_info["avatar_url"],
+                            reply_to_json=reply_to_json,
+                            content=text_content,
+                            created_at=utc_now()
+                        )
+                        ws_db.add(db_msg)
+                        ws_db.commit()
+                        ws_db.refresh(db_msg)
+                        msg_id = db_msg.id
                     c_msg = {
-                        "id": len(COMMUNITY_MESSAGES) + 1,
-                        "sender_id": user.id,
-                        "sender_name": user.full_name,
-                        "sender_avatar": user.avatar_url or "",
-                        "reply_to": data.get("reply_to"),
+                        "id": msg_id,
+                        "sender_id": user_info["id"],
+                        "sender_name": user_info["full_name"],
+                        "sender_avatar": user_info["avatar_url"],
+                        "is_admin": user_info["role"] == "admin",
+                        "sender_role": user_info["role"],
+                        "reply_to": reply_to,
                         "content": text_content,
                         "created_at": "Vừa xong",
                         "is_mine": False
                     }
-                    COMMUNITY_MESSAGES.append(c_msg)
                     await manager.broadcast({"type": "community_message", "message": c_msg})
 
+            elif not user_id or not user_info:
+                await websocket.send_json({"type": "error", "message": "Vui lòng đăng nhập để thực hiện thao tác này."})
+                continue
+
             elif event_type == "typing" and user_id:
-                recipient_id = data.get("recipient_id")
-                is_typing = data.get("is_typing", True)
-                if recipient_id:
-                    await manager.send_to_user(recipient_id, {
+                raw_recipient = data.get("recipient_id")
+                if isinstance(raw_recipient, bool):
+                    recipient_uid = None
+                else:
+                    try:
+                        parsed_uid = int(raw_recipient) if raw_recipient is not None else None
+                        recipient_uid = parsed_uid if (parsed_uid is not None and 1 <= parsed_uid <= 9223372036854775807) else None
+                    except (TypeError, ValueError, OverflowError):
+                        recipient_uid = None
+                is_typing = bool(data.get("is_typing", True))
+                if recipient_uid:
+                    with _ws_db_scope(websocket) as ws_db:
+                        allowed = _can_send_private_message(ws_db, user_id, recipient_uid)
+                    if not allowed:
+                        continue
+                    await manager.send_to_user(recipient_uid, {
                         "type": "typing",
                         "sender_id": user_id,
                         "is_typing": is_typing
@@ -735,7 +1073,7 @@ def get_friends_list(
     friendships = db.query(models.Friendship).filter(
         or_(models.Friendship.user_id == user.id, models.Friendship.friend_id == user.id),
         models.Friendship.status == "accepted"
-    ).all()
+    ).limit(500).all()
 
     friend_ids = set()
     for f in friendships:
@@ -743,96 +1081,67 @@ def get_friends_list(
         if fid != user.id:
             friend_ids.add(fid)
 
-    # Initial friendly seed buddies if empty
-    if len(friendships) == 0:
-        seed_buddy_ids = [101, 102]
-        for bid in seed_buddy_ids:
-            db.add(models.Friendship(user_id=user.id, friend_id=bid, status="accepted"))
-        db.commit()
-        friend_ids = set(seed_buddy_ids)
-
-    friends_list = []
-    # Real DB users
-    db_friends = db.query(models.User).filter(models.User.id.in_(friend_ids)).all() if friend_ids else []
-    for df in db_friends:
-        friends_list.append({
-            "id": df.id,
-            "full_name": df.full_name,
-            "avatar_url": df.avatar_url or "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150",
-            "target_score": df.profile.target_score if df.profile else 750,
-            "current_score": df.profile.current_score if df.profile else 650,
-            "is_online": True,
-            "status": "accepted"
-        })
-    # Online community members
-    for fid in friend_ids:
-        if not any(f["id"] == fid for f in friends_list):
-            mem = next((m for m in ONLINE_COMMUNITY_MEMBERS if m["id"] == fid), None)
-            if mem:
-                friends_list.append({
-                    "id": mem["id"],
-                    "full_name": mem["full_name"],
-                    "avatar_url": mem["avatar_url"],
-                    "target_score": mem.get("target_score", 800),
-                    "current_score": mem.get("current_score", 700),
-                    "is_online": True,
-                    "status": "accepted"
-                })
-
-    # 2. Incoming friend requests (friend_id == user.id, status == 'pending')
+    # 2. Incoming & outgoing friend requests (batched user lookup, no N+1)
     incoming_reqs = db.query(models.Friendship).filter(
         models.Friendship.friend_id == user.id,
         models.Friendship.status == "pending"
-    ).all()
-
-    incoming_list = []
-    for req in incoming_reqs:
-        req_user = db.query(models.User).filter(models.User.id == req.user_id).first()
-        mem_user = next((m for m in ONLINE_COMMUNITY_MEMBERS if m["id"] == req.user_id), None)
-        incoming_list.append({
-            "request_id": req.id,
-            "user_id": req.user_id,
-            "full_name": req_user.full_name if req_user else (mem_user["full_name"] if mem_user else f"Học viên #{req.user_id}"),
-            "avatar_url": (req_user.avatar_url if req_user else None) or (mem_user["avatar_url"] if mem_user else "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150"),
-            "target_score": req_user.profile.target_score if (req_user and req_user.profile) else 750,
-            "created_at": "Vừa xong"
-        })
-
-    # Seed 1 incoming request on first load so user can test Accept/Reject immediately
-    has_seed_req = db.query(models.Friendship).filter(
-        models.Friendship.friend_id == user.id,
-        models.Friendship.user_id == 103
-    ).first()
-    if not has_seed_req and len(incoming_list) == 0:
-        seed_req = models.Friendship(user_id=103, friend_id=user.id, status="pending")
-        db.add(seed_req)
-        db.commit()
-        db.refresh(seed_req)
-        mem103 = next((m for m in ONLINE_COMMUNITY_MEMBERS if m["id"] == 103), None)
-        incoming_list.append({
-            "request_id": seed_req.id,
-            "user_id": 103,
-            "full_name": mem103["full_name"] if mem103 else "Lê Bảo Anh",
-            "avatar_url": mem103["avatar_url"] if mem103 else "https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=150",
-            "target_score": 900,
-            "created_at": "Vừa xong"
-        })
-
-    # 3. Outgoing requests
+    ).limit(200).all()
     outgoing_reqs = db.query(models.Friendship).filter(
         models.Friendship.user_id == user.id,
         models.Friendship.status == "pending"
-    ).all()
+    ).limit(200).all()
+
+    all_related_ids = (
+        friend_ids
+        | {req.user_id for req in incoming_reqs}
+        | {req.friend_id for req in outgoing_reqs}
+    )
+    related_users = db.query(models.User).options(joinedload(models.User.profile)).filter(
+        models.User.id.in_(all_related_ids),
+        models.User.is_active == True
+    ).all() if all_related_ids else []
+    users_by_id = {u.id: u for u in related_users}
+
+    online_ids = manager.get_online_user_ids()
+    friends_list = []
+    for fid in friend_ids:
+        df = users_by_id.get(fid)
+        if not df:
+            continue
+        friends_list.append({
+            "id": df.id,
+            "full_name": df.full_name,
+            "avatar_url": df.avatar_url or "",
+            "target_score": df.profile.target_score if df.profile else 750,
+            "current_score": df.profile.current_score if df.profile else 650,
+            "is_online": df.id in online_ids,
+            "status": "accepted"
+        })
+
+    incoming_list = []
+    for req in incoming_reqs:
+        req_user = users_by_id.get(req.user_id)
+        if not req_user:
+            continue
+        incoming_list.append({
+            "request_id": req.id,
+            "user_id": req.user_id,
+            "full_name": req_user.full_name,
+            "avatar_url": req_user.avatar_url or "",
+            "target_score": req_user.profile.target_score if req_user.profile else 750,
+            "created_at": format_relative_time_vn(req.created_at)
+        })
+
     outgoing_list = []
     for req in outgoing_reqs:
-        req_target = db.query(models.User).filter(models.User.id == req.friend_id).first()
-        mem_target = next((m for m in ONLINE_COMMUNITY_MEMBERS if m["id"] == req.friend_id), None)
-        name = req_target.full_name if req_target else (mem_target["full_name"] if mem_target else f"Học viên #{req.friend_id}")
+        req_target = users_by_id.get(req.friend_id)
+        if not req_target:
+            continue
         outgoing_list.append({
             "request_id": req.id,
             "user_id": req.friend_id,
-            "full_name": name,
-            "created_at": "Hôm nay"
+            "full_name": req_target.full_name,
+            "created_at": format_relative_time_vn(req.created_at)
         })
 
     return {
@@ -847,11 +1156,16 @@ def send_friend_request(
     user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    target_id = payload.get("friend_id") or payload.get("user_id")
-    if not target_id:
+    raw_target = payload.get("friend_id") if payload.get("friend_id") is not None else payload.get("user_id")
+    if not raw_target:
         raise HTTPException(status_code=400, detail="Thiếu thông tin người dùng cần kết bạn")
+    target_id = _parse_int_id(raw_target, "friend_id", required=True)
     if target_id == user.id:
         raise HTTPException(status_code=400, detail="Không thể tự kết bạn với chính mình")
+
+    target_user = db.query(models.User).filter(models.User.id == target_id, models.User.is_active == True).first()
+    if not target_user:
+        raise HTTPException(status_code=404, detail="Không tìm thấy người dùng cần kết bạn")
 
     existing = db.query(models.Friendship).filter(
         or_(
@@ -870,21 +1184,12 @@ def send_friend_request(
             db.commit()
             return {"status": "success", "message": "Đã chấp nhận lời mời kết bạn thành công!"}
 
-    # If target is online community member, auto accept!
-    is_community_bot = any(m["id"] == target_id for m in ONLINE_COMMUNITY_MEMBERS)
-    status_val = "accepted" if is_community_bot else "pending"
-
-    new_f = models.Friendship(user_id=user.id, friend_id=target_id, status=status_val)
+    new_f = models.Friendship(user_id=user.id, friend_id=target_id, status="pending")
     db.add(new_f)
     db.commit()
 
-    target_name = next((m["full_name"] for m in ONLINE_COMMUNITY_MEMBERS if m["id"] == target_id), None)
-    if not target_name:
-        db_u = db.query(models.User).filter(models.User.id == target_id).first()
-        target_name = db_u.full_name if db_u else "học viên"
-
-    msg = f"Đã kết bạn thành công với {target_name}!" if status_val == "accepted" else f"Đã gửi lời mời kết bạn tới {target_name}!"
-    return {"status": "success", "message": msg}
+    target_name = target_user.full_name or "học viên"
+    return {"status": "success", "message": f"Đã gửi lời mời kết bạn tới {target_name}!"}
 
 @router.post("/friends/respond")
 def respond_friend_request(
@@ -892,14 +1197,17 @@ def respond_friend_request(
     user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    request_id = payload.get("request_id")
+    request_id = _parse_int_id(payload.get("request_id"), "mã yêu cầu kết bạn", required=True)
     action = payload.get("action")  # "accept" or "reject"
-    if not request_id:
-        raise HTTPException(status_code=400, detail="Thiếu mã yêu cầu kết bạn")
+    if not isinstance(action, str) or action not in ("accept", "reject"):
+        raise HTTPException(status_code=400, detail="Hành động phải là 'accept' hoặc 'reject'")
 
     req = db.query(models.Friendship).filter(models.Friendship.id == request_id).first()
     if not req:
         raise HTTPException(status_code=404, detail="Không tìm thấy lời mời kết bạn")
+
+    if req.friend_id != user.id:
+        raise HTTPException(status_code=403, detail="Bạn không có quyền xử lý lời mời kết bạn này")
 
     if action == "accept":
         req.status = "accepted"
@@ -936,7 +1244,9 @@ def remove_friend(
     user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    friend_id = payload.get("friend_id")
+    friend_id = _parse_int_id(payload.get("friend_id"), "friend_id")
+    if not friend_id:
+        return {"status": "success", "message": "Đã hủy kết bạn thành công"}
     f = db.query(models.Friendship).filter(
         or_(
             and_(models.Friendship.user_id == user.id, models.Friendship.friend_id == friend_id),

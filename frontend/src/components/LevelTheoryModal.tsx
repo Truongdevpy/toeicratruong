@@ -1,4 +1,5 @@
 import React from 'react';
+import { createPortal } from 'react-dom';
 import { BookOpen, X, Sparkles, Target, ArrowRight } from 'lucide-react';
 
 interface LevelTheoryModalProps {
@@ -16,13 +17,13 @@ export const LevelTheoryModal: React.FC<LevelTheoryModalProps> = ({
 }) => {
   if (!isOpen) return null;
 
-  return (
-    <div className="fixed inset-0 z-[70] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 animate-in fade-in duration-200">
-      <div className="bg-white rounded-3xl max-w-xl w-full shadow-2xl border border-slate-200 flex flex-col max-h-[85vh] overflow-hidden">
+  const modalContent = (
+    <div role="dialog" aria-modal="true" className="fixed inset-0 z-[70] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 animate-in fade-in duration-200">
+      <div className="bg-white rounded-xl max-w-xl w-full shadow-2xl border border-slate-200 flex flex-col max-h-[85vh] overflow-hidden">
         {/* Header */}
-        <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-gradient-to-r from-blue-50/70 to-indigo-50/70">
+        <div className="px-6 py-4 border-b border-[#E6E2D8] dark:border-[#232E45] flex items-center justify-between bg-[#F3F0E8]/80 dark:bg-[#1A243B]">
           <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-2xl bg-blue-600 text-white flex items-center justify-center shadow-xs">
+            <div className="w-9 h-9 rounded-lg bg-[#1E3A8A] text-white flex items-center justify-center shadow-xs">
               <BookOpen className="w-5 h-5" />
             </div>
             <div>
@@ -46,9 +47,9 @@ export const LevelTheoryModal: React.FC<LevelTheoryModalProps> = ({
         {/* Content */}
         <div className="flex-1 overflow-y-auto p-6 space-y-5 text-xs text-slate-700 leading-relaxed">
           {/* Card 1 */}
-          <div className="p-4 rounded-2xl bg-blue-50/60 border border-blue-200/80 space-y-2">
-            <div className="flex items-center gap-2 text-blue-900 font-extrabold text-sm">
-              <Target className="w-4 h-4 text-blue-600" />
+          <div className="p-4 rounded-lg bg-[#EEF2FF]/70 dark:bg-[#1E3A8A]/20 border border-indigo-200/80 dark:border-indigo-800/60 space-y-2">
+            <div className="flex items-center gap-2 text-[#1E3A8A] dark:text-indigo-200 font-extrabold text-sm">
+              <Target className="w-4 h-4 text-[#1E3A8A] dark:text-[#5B7CFA]" />
               Mục tiêu & Đặc điểm cấp độ
             </div>
             <p className="text-slate-700 leading-relaxed">
@@ -65,8 +66,8 @@ export const LevelTheoryModal: React.FC<LevelTheoryModalProps> = ({
               Chiến lược làm bài 3 bước tối ưu thời gian (30s/câu)
             </h4>
             <div className="space-y-2">
-              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-start gap-2.5">
-                <span className="w-5 h-5 rounded-full bg-blue-600 text-white font-black text-[10px] flex items-center justify-center shrink-0 mt-0.5">
+              <div className="p-3 rounded-xl bg-[#FAF8F4] dark:bg-[#1A243B] border border-[#E6E2D8] dark:border-[#232E45] flex items-start gap-2.5">
+                <span className="w-5 h-5 rounded-md bg-[#1E3A8A] text-white font-black text-[10px] flex items-center justify-center shrink-0 mt-0.5">
                   1
                 </span>
                 <div>
@@ -75,8 +76,8 @@ export const LevelTheoryModal: React.FC<LevelTheoryModalProps> = ({
                 </div>
               </div>
 
-              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-start gap-2.5">
-                <span className="w-5 h-5 rounded-full bg-blue-600 text-white font-black text-[10px] flex items-center justify-center shrink-0 mt-0.5">
+              <div className="p-3 rounded-xl bg-[#FAF8F4] dark:bg-[#1A243B] border border-[#E6E2D8] dark:border-[#232E45] flex items-start gap-2.5">
+                <span className="w-5 h-5 rounded-md bg-[#1E3A8A] text-white font-black text-[10px] flex items-center justify-center shrink-0 mt-0.5">
                   2
                 </span>
                 <div>
@@ -85,8 +86,8 @@ export const LevelTheoryModal: React.FC<LevelTheoryModalProps> = ({
                 </div>
               </div>
 
-              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-start gap-2.5">
-                <span className="w-5 h-5 rounded-full bg-blue-600 text-white font-black text-[10px] flex items-center justify-center shrink-0 mt-0.5">
+              <div className="p-3 rounded-xl bg-[#FAF8F4] dark:bg-[#1A243B] border border-[#E6E2D8] dark:border-[#232E45] flex items-start gap-2.5">
+                <span className="w-5 h-5 rounded-md bg-[#1E3A8A] text-white font-black text-[10px] flex items-center justify-center shrink-0 mt-0.5">
                   3
                 </span>
                 <div>
@@ -98,7 +99,7 @@ export const LevelTheoryModal: React.FC<LevelTheoryModalProps> = ({
           </div>
 
           {/* Card 3: Bẫy thường gặp */}
-          <div className="p-4 rounded-2xl bg-amber-50/70 border border-amber-200 text-amber-950 space-y-1.5">
+          <div className="p-4 rounded-lg bg-amber-50/70 border border-amber-200 text-amber-950 space-y-1.5">
             <span className="font-extrabold text-amber-900 block text-xs">
               ⚠️ Bẫy thường gặp cần lưu ý:
             </span>
@@ -115,7 +116,7 @@ export const LevelTheoryModal: React.FC<LevelTheoryModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="px-5 py-2.5 min-h-[44px] rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer flex items-center justify-center"
+            className="px-3.5 sm:px-5 py-2.5 min-h-[44px] rounded-lg border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer flex items-center justify-center"
           >
             Đóng
           </button>
@@ -126,7 +127,7 @@ export const LevelTheoryModal: React.FC<LevelTheoryModalProps> = ({
                 onClose();
                 onStartPractice();
               }}
-              className="px-6 py-2.5 min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+              className="px-4 sm:px-6 py-2.5 min-h-[44px] rounded-lg bg-[#1E3A8A] hover:bg-[#172554] dark:bg-[#5B7CFA] dark:hover:bg-[#4A6CF7] text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
             >
               <span>Vào luyện ngay</span>
               <ArrowRight className="w-3.5 h-3.5" />
@@ -136,4 +137,9 @@ export const LevelTheoryModal: React.FC<LevelTheoryModalProps> = ({
       </div>
     </div>
   );
+
+  if (typeof document !== 'undefined' && document.body) {
+    return createPortal(modalContent, document.body);
+  }
+  return modalContent;
 };

@@ -1,9 +1,14 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { useSafeTimers } from '../hooks/useSafeTimers';
 import { Sparkles } from 'lucide-react';
 import { api } from '../services/api';
+import { useOptionalAuth } from '../context/AuthContext';
 import { RichDictionaryCard, TranslateResult, WordDetail } from './RichDictionaryCard';
 
 export const SelectionTranslator: React.FC = () => {
+  const { setSafeTimeout } = useSafeTimers();
+  const auth = useOptionalAuth();
+  const savedVocabStorageKey = auth?.user?.id ? `toeic_saved_vocab_u${auth.user.id}` : 'toeic_saved_vocab_guest';
   const [selectedText, setSelectedText] = useState('');
   const [sentenceContext, setSentenceContext] = useState('');
   const [buttonPos, setButtonPos] = useState<{ x: number; y: number } | null>(null);
@@ -81,7 +86,7 @@ export const SelectionTranslator: React.FC = () => {
       setResult(res);
 
       try {
-        const stored = localStorage.getItem('toeic_saved_vocab');
+        const stored = localStorage.getItem(savedVocabStorageKey);
         if (stored) {
           const parsed = JSON.parse(stored);
           const exists = parsed.some((v: any) => v.word.toLowerCase() === text.toLowerCase());
@@ -93,16 +98,16 @@ export const SelectionTranslator: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [sentenceContext]);
+  }, [sentenceContext, savedVocabStorageKey]);
 
   useEffect(() => {
     const handleMouseUp = () => {
-      setTimeout(handleSelectionChange, 20);
+      setSafeTimeout(handleSelectionChange, 20);
     };
 
     const handleKeyUp = (e: KeyboardEvent) => {
       if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Shift'].includes(e.key)) {
-        setTimeout(handleSelectionChange, 20);
+        setSafeTimeout(handleSelectionChange, 20);
       }
     };
 
@@ -147,7 +152,7 @@ export const SelectionTranslator: React.FC = () => {
       document.removeEventListener('mousedown', handleClickOutside);
       window.removeEventListener('toeic:open-translator' as any, handleGlobalOpen);
     };
-  }, [handleSelectionChange, fetchTranslate]);
+  }, [handleSelectionChange, fetchTranslate, setSafeTimeout]);
 
   const handleOpenTranslate = async (wordOverride?: string) => {
     const text = wordOverride || selectedText;
@@ -175,9 +180,26 @@ export const SelectionTranslator: React.FC = () => {
   };
 
   const handleAddCardToBasket = async (wordToSave: string, meaningToSave: string, detail?: WordDetail) => {
+    if (auth?.user) {
+      try {
+        await api.addToFlashcards({
+          word: wordToSave,
+          meaning: meaningToSave,
+          ipa: detail?.ipa_us || detail?.ipa || '',
+          part_of_speech: detail?.context_pos || detail?.part_of_speech || 'n',
+          example: detail?.example || '',
+          audio_url: detail?.audio_us || '',
+          source_context: result?.sentence || sentenceContext || ''
+        });
+      } catch (err: any) {
+        setError(err?.message || 'Không thể lưu từ vào Flashcards. Vui lòng thử lại.');
+        return;
+      }
+    }
+
     setSavedInBasket(true);
     try {
-      const stored = localStorage.getItem('toeic_saved_vocab');
+      const stored = localStorage.getItem(savedVocabStorageKey);
       const list = stored ? JSON.parse(stored) : [];
       if (!list.some((item: any) => item.word.toLowerCase() === wordToSave.toLowerCase())) {
         list.push({
@@ -186,23 +208,9 @@ export const SelectionTranslator: React.FC = () => {
           context: result?.sentence || sentenceContext || '',
           savedAt: new Date().toLocaleDateString('vi-VN')
         });
-        localStorage.setItem('toeic_saved_vocab', JSON.stringify(list));
+        localStorage.setItem(savedVocabStorageKey, JSON.stringify(list));
       }
     } catch {}
-
-    try {
-      await api.addToFlashcards({
-        word: wordToSave,
-        meaning: meaningToSave,
-        ipa: detail?.ipa_us || detail?.ipa || '',
-        part_of_speech: detail?.context_pos || detail?.part_of_speech || 'n',
-        example: detail?.example || '',
-        audio_url: detail?.audio_us || '',
-        source_context: result?.sentence || sentenceContext || ''
-      });
-    } catch {
-      // Ignored
-    }
   };
 
   const handleAddToDifficulty = async (levelLabel: string, detail?: WordDetail) => {
@@ -225,7 +233,7 @@ export const SelectionTranslator: React.FC = () => {
             top: `${buttonPos.y}px`,
             zIndex: 99999,
           }}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-900 text-white hover:bg-blue-600 shadow-xl border border-slate-700 hover:border-blue-500 text-xs font-bold transition-all duration-150 animate-in fade-in zoom-in-95 cursor-pointer"
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 text-white hover:bg-[#1E3A8A] shadow-xl border border-slate-700 hover:border-[#1E3A8A] text-xs font-bold transition-all duration-150 animate-in fade-in zoom-in-95 cursor-pointer"
         >
           <Sparkles className="w-3.5 h-3.5 text-blue-400" />
           <span>Dịch</span>

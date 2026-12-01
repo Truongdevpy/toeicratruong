@@ -1,10 +1,15 @@
+from collections import OrderedDict
 import json
+import logging
 import re
+import threading
 import urllib.request
 import urllib.parse
 from pathlib import Path
 from typing import Dict, Any, List, Optional
 from fastapi import APIRouter, HTTPException
+from media_resolver import resolve_media_url
+from external_io import run_external_operation
 
 router = APIRouter(prefix="/api/translate", tags=["translate"])
 
@@ -13,7 +18,10 @@ DATA_DIR = BASE_DIR / "data" / "data"
 VOCAB_ALL_FILE = DATA_DIR / "dautoeic" / "vocabulary" / "vocabulary_all.json"
 VOCAB_BANK_FILE = DATA_DIR / "web_ready" / "vocabulary_bank.json"
 
+logger = logging.getLogger(__name__)
+
 _vocab_store: Optional[Dict[str, Dict[str, Any]]] = None
+_vocab_store_lock = threading.Lock()
 
 def parse_ipa(raw_ipa: str):
     if not raw_ipa:
@@ -57,8 +65,14 @@ def pos_full_label(pos: str) -> str:
 
 def load_vocab_store() -> Dict[str, Dict[str, Any]]:
     global _vocab_store
-    if _vocab_store is not None:
-        return _vocab_store
+    with _vocab_store_lock:
+        if _vocab_store is not None:
+            return _vocab_store
+        return _load_vocab_store_unlocked()
+
+
+def _load_vocab_store_unlocked() -> Dict[str, Dict[str, Any]]:
+    global _vocab_store
 
     store: Dict[str, Dict[str, Any]] = {}
 
@@ -73,7 +87,7 @@ def load_vocab_store() -> Dict[str, Dict[str, Any]]:
                 w_key = w.lower()
                 store[w_key] = item
         except Exception as e:
-            print("Error loading vocabulary_all.json:", e)
+            logger.warning("Error loading vocabulary_all.json: %s", type(e).__name__)
 
     # 2. Supplement from vocabulary_bank.json if not present
     if VOCAB_BANK_FILE.exists():
@@ -95,20 +109,68 @@ def load_vocab_store() -> Dict[str, Dict[str, Any]]:
                         "id": b_item.get("id"),
                         "word": w,
                         "ipa": b_item.get("ipa", ""),
-                        "audio_url": b_item.get("audio_url"),
-                        "audio_us": b_item.get("audio_url"),
-                        "audio_uk": b_item.get("audio_url"),
+                        "audio_url": resolve_media_url(b_item.get("audio_url") or b_item.get("audio_us") or b_item.get("audio_uk"), media_type="audio") if (b_item.get("audio_url") or b_item.get("audio_us") or b_item.get("audio_uk")) else None,
+                        "audio_us": resolve_media_url(b_item.get("audio_us") or b_item.get("audio_url"), media_type="audio") if (b_item.get("audio_us") or b_item.get("audio_url")) else None,
+                        "audio_uk": resolve_media_url(b_item.get("audio_uk") or b_item.get("audio_url"), media_type="audio") if (b_item.get("audio_uk") or b_item.get("audio_url")) else None,
                         "meanings": meanings,
                         "phrases": [],
                         "synonyms": []
                     }
         except Exception as e:
-            print("Error loading vocabulary_bank.json:", e)
+            logger.warning("Error loading vocabulary_bank.json: %s", type(e).__name__)
 
     _vocab_store = store
     return _vocab_store
 
+_MAX_TRANSLATION_CACHE_SIZE = 2000
+_translation_memory_cache: "OrderedDict[str, str]" = OrderedDict()
+_translation_cache_lock = threading.Lock()
+
+
+def _get_cached_translation(cache_key: str) -> Optional[str]:
+    with _translation_cache_lock:
+        val = _translation_memory_cache.get(cache_key)
+        if val is not None:
+            _translation_memory_cache.move_to_end(cache_key)
+        return val
+
+
+def _set_cached_translation(cache_key: str, value: str) -> None:
+    with _translation_cache_lock:
+        _translation_memory_cache[cache_key] = value
+        _translation_memory_cache.move_to_end(cache_key)
+        while len(_translation_memory_cache) > _MAX_TRANSLATION_CACHE_SIZE:
+            _translation_memory_cache.popitem(last=False)
+
+
 def fetch_translation(text: str, src: str = "en", dest: str = "vi") -> str:
+    clean_q = text.strip()
+    if not clean_q:
+        return ""
+    cache_key = f"{src}_{dest}_{clean_q.lower()}"
+    cached_val = _get_cached_translation(cache_key)
+    if cached_val is not None:
+        return cached_val
+
+    headers_list = [
+        {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"},
+        {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"}
+    ]
+
+    # Provider 1: Google clients5 dict-chrome-ex (Very high quota, doesn't easily 429)
+    try:
+        url = f"https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl={src}&tl={dest}&q={urllib.parse.quote(clean_q)}"
+        req = urllib.request.Request(url, headers=headers_list[0])
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            if isinstance(data, list) and len(data) > 0 and isinstance(data[0], str) and data[0].strip():
+                result = data[0].strip()
+                _set_cached_translation(cache_key, result)
+                return result
+    except Exception as exc:
+        logger.warning("Translate fallback failed (line 169): %s", exc)
+
+    # Provider 2: Google translate.googleapis.com client=gtx
     try:
         url = (
             "https://translate.googleapis.com/translate_a/single?client=gtx&sl="
@@ -116,15 +178,49 @@ def fetch_translation(text: str, src: str = "en", dest: str = "vi") -> str:
             + "&tl="
             + dest
             + "&dt=t&q="
-            + urllib.parse.quote(text)
+            + urllib.parse.quote(clean_q)
         )
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
-        with urllib.request.urlopen(req, timeout=4) as response:
+        req = urllib.request.Request(url, headers=headers_list[1])
+        with urllib.request.urlopen(req, timeout=3) as response:
             res = json.loads(response.read().decode("utf-8"))
             translated = "".join([item[0] for item in res[0] if item and item[0]])
-            return translated.strip()
-    except Exception:
-        return ""
+            if translated.strip():
+                result = translated.strip()
+                _set_cached_translation(cache_key, result)
+                return result
+    except Exception as exc:
+        logger.warning("Translate fallback failed (line 190): %s", exc)
+
+    # Provider 3: MyMemory API fallback
+    try:
+        mm_url = f"https://api.mymemory.translated.net/get?q={urllib.parse.quote(clean_q)}&langpair={src}|{dest}"
+        req = urllib.request.Request(mm_url, headers=headers_list[0])
+        with urllib.request.urlopen(req, timeout=3) as response:
+            res = json.loads(response.read().decode("utf-8"))
+            mm_trans = ((res.get("responseData") or {}).get("translatedText") or "").strip()
+            if mm_trans and "MYMEMORY WARNING" not in mm_trans.upper():
+                _set_cached_translation(cache_key, mm_trans)
+                return mm_trans
+    except Exception as exc:
+        logger.warning("Translate fallback failed (line 203): %s", exc)
+
+    # Provider 4: Gemini AI fallback
+    try:
+        from gemini_pool import gemini_pool
+        ai_res = gemini_pool.generate_content(
+            system_instruction="You are a professional English-Vietnamese translator. Return ONLY the direct Vietnamese translation word or short phrase, with no notes, explanations, or quotes.",
+            user_prompt=f"Translate to Vietnamese: {clean_q}",
+            max_tokens=60,
+            temperature=0.1
+        )
+        ai_text = (ai_res.get("text") or "").strip()
+        if ai_text and len(ai_text) < 100 and "sorry" not in ai_text.lower():
+            _set_cached_translation(cache_key, ai_text)
+            return ai_text
+    except Exception as exc:
+        logger.warning("Translate fallback failed (line 219): %s", exc)
+
+    return ""
 
 def fetch_google_dict_details(text: str, src: str = "en", dest: str = "vi") -> Dict[str, Any]:
     try:
@@ -136,8 +232,8 @@ def fetch_google_dict_details(text: str, src: str = "en", dest: str = "vi") -> D
             + "&dt=t&dt=bd&dt=rm&dt=ss&dt=md&q="
             + urllib.parse.quote(text)
         )
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
-        with urllib.request.urlopen(req, timeout=4) as response:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"})
+        with urllib.request.urlopen(req, timeout=3) as response:
             res = json.loads(response.read().decode("utf-8"))
             translated = "".join([item[0] for item in res[0] if item and item[0]])
 
@@ -225,6 +321,10 @@ def build_rich_word_detail(raw_word: str, raw_item: Optional[Dict[str, Any]], se
     if not audio_us and raw_item and raw_item.get("audio_url"):
         audio_us = raw_item.get("audio_url")
         audio_uk = raw_item.get("audio_url")
+    if audio_us:
+        audio_us = resolve_media_url(audio_us, media_type="audio")
+    if audio_uk:
+        audio_uk = resolve_media_url(audio_uk, media_type="audio")
 
     # Meanings
     meanings_list = []
@@ -305,7 +405,7 @@ def build_rich_word_detail(raw_word: str, raw_item: Optional[Dict[str, Any]], se
 
     # Fallback collocations if empty
     if not phrases:
-        if raw_item or w_lower == "glitch":
+        if w_lower == "glitch":
             phrases = [
                 {"phrase": f"technical {w_clean}", "meaning": f"trục trặc {context_meaning}" if detected_pos == "noun" else f"{context_meaning} kỹ thuật"},
                 {"phrase": f"system {w_clean}", "meaning": f"lỗi hệ thống" if "lỗi" in context_meaning or "trục trặc" in context_meaning else f"{context_meaning} hệ thống"}
@@ -344,7 +444,7 @@ def build_rich_word_detail(raw_word: str, raw_item: Optional[Dict[str, Any]], se
                 synonyms.append({"word": w_syn, "meaning": m_syn})
 
     if not synonyms:
-        if raw_item or w_lower == "glitch":
+        if w_lower == "glitch":
             synonyms = [
                 {"word": "malfunction", "meaning": "sự trục trặc"},
                 {"word": "bug", "meaning": "lỗi phần mềm"}
@@ -359,7 +459,7 @@ def build_rich_word_detail(raw_word: str, raw_item: Optional[Dict[str, Any]], se
     # TOEIC Tip
     toeic_tip = matching_obj.get("toeic_tip") or primary_meaning_obj.get("toeic_tip") or ""
     if not toeic_tip:
-        if raw_item or w_lower == "glitch":
+        if w_lower == "glitch":
             toeic_tip = "Thường xuất hiện trong Part 3, 4 và 7 (Email, Thông báo) khi nói về sự cố kỹ thuật hoặc lỗi phần mềm."
         else:
             toeic_tip = f"Thường xuất hiện trong các bài thi TOEIC (Part 3, 4, 7) khi trao đổi thông tin công việc hoặc đời sống hàng ngày."
@@ -380,7 +480,7 @@ def build_rich_word_detail(raw_word: str, raw_item: Optional[Dict[str, Any]], se
 
     # If no other meanings, create alternative POS if available
     if not other_meanings:
-        if raw_item or w_lower == "glitch":
+        if w_lower == "glitch":
             alt_pos = "v" if detected_pos == "noun" else "n"
             alt_def = "to suffer a sudden technical fault" if alt_pos == "v" else "a technical issue or occurrence"
             alt_meaning = "gặp trục trặc, hoạt động lỗi" if alt_pos == "v" else "sự cố, trục trặc"
@@ -455,7 +555,7 @@ def build_rich_word_detail(raw_word: str, raw_item: Optional[Dict[str, Any]], se
                     word_family.append({"word": w_clean, "part_of_speech": "n", "meaning": item})
 
     if not word_family:
-        if raw_item or w_lower == "glitch":
+        if w_lower == "glitch":
             word_family = [
                 {"word": w_clean, "part_of_speech": "n", "meaning": context_meaning or "sự trục trặc"},
                 {"word": w_clean, "part_of_speech": "v", "meaning": "bị lỗi, trục trặc"}
@@ -484,7 +584,7 @@ def build_rich_word_detail(raw_word: str, raw_item: Optional[Dict[str, Any]], se
     elif matching_obj.get("example"):
         card_sentence = matching_obj.get("example")
         card_sentence_meaning = matching_obj.get("example_vi") or fetch_translation(card_sentence)
-    elif raw_item or w_lower == "glitch":
+    elif w_lower == "glitch":
         card_sentence = f"A technical {w_clean} prevented the system from processing payments."
         card_sentence_meaning = "Một trục trặc kỹ thuật đã khiến hệ thống không thể xử lý các khoản thanh toán."
     else:
@@ -494,8 +594,8 @@ def build_rich_word_detail(raw_word: str, raw_item: Optional[Dict[str, Any]], se
     if not card_sentence_meaning:
         card_sentence_meaning = f"Câu ví dụ chứa từ {w_clean}."
 
-    example_en_val = matching_obj.get("example") or (f"A technical {w_clean} caused the delay." if (raw_item or w_lower == "glitch") else card_sentence)
-    example_vi_val = matching_obj.get("example_vi") or ("Một sự cố kỹ thuật nhỏ đã gây ra sự chậm trễ." if (raw_item or w_lower == "glitch") else card_sentence_meaning)
+    example_en_val = matching_obj.get("example") or (f"A technical {w_clean} caused the delay." if w_lower == "glitch" else card_sentence)
+    example_vi_val = matching_obj.get("example_vi") or ("Một sự cố kỹ thuật nhỏ đã gây ra sự chậm trễ." if w_lower == "glitch" else card_sentence_meaning)
 
     card_tabs = [
         {
@@ -516,8 +616,8 @@ def build_rich_word_detail(raw_word: str, raw_item: Optional[Dict[str, Any]], se
             "subtitle": "cụm từ thông dụng",
             "definition_en": "a collocation commonly used in business English",
             "meaning_vi": card_phrase_meaning,
-            "example_en": f"The report was delayed due to a {card_phrase}." if (raw_item or w_lower == "glitch") else f"Please refer to {card_phrase}.",
-            "example_vi": f"Báo cáo bị trì hoãn do một {card_phrase_meaning}." if (raw_item or w_lower == "glitch") else f"Vui lòng tham khảo {card_phrase_meaning}.",
+            "example_en": f"The report was delayed due to a {card_phrase}." if w_lower == "glitch" else f"Please refer to {card_phrase}.",
+            "example_vi": f"Báo cáo bị trì hoãn do một {card_phrase_meaning}." if w_lower == "glitch" else f"Vui lòng tham khảo {card_phrase_meaning}.",
             "audio_text": card_phrase
         }
     ]
@@ -531,8 +631,8 @@ def build_rich_word_detail(raw_word: str, raw_item: Optional[Dict[str, Any]], se
             "subtitle": "cụm từ",
             "definition_en": "common business collocation",
             "meaning_vi": p2["meaning"],
-            "example_en": f"Engineers resolved the {p2['phrase']}." if (raw_item or w_lower == "glitch") else f"They noticed {p2['phrase']}.",
-            "example_vi": f"Các kỹ sư đã khắc phục {p2['meaning']}." if (raw_item or w_lower == "glitch") else f"Họ đã nhận thấy {p2['meaning']}.",
+            "example_en": f"Engineers resolved the {p2['phrase']}." if w_lower == "glitch" else f"They noticed {p2['phrase']}.",
+            "example_vi": f"Các kỹ sư đã khắc phục {p2['meaning']}." if w_lower == "glitch" else f"Họ đã nhận thấy {p2['meaning']}.",
             "audio_text": p2["phrase"]
         })
 
@@ -548,8 +648,8 @@ def build_rich_word_detail(raw_word: str, raw_item: Optional[Dict[str, Any]], se
         "audio_text": card_sentence
     })
 
-    main_example = matching_obj.get("example") or (f"The presentation software started to {w_clean} right before the meeting." if (raw_item or w_lower == "glitch") else card_sentence)
-    main_example_vi = matching_obj.get("example_vi") or ("Phần mềm thuyết trình bắt đầu gặp trục trặc ngay trước cuộc họp." if (raw_item or w_lower == "glitch") else card_sentence_meaning)
+    main_example = matching_obj.get("example") or (f"The presentation software started to {w_clean} right before the meeting." if w_lower == "glitch" else card_sentence)
+    main_example_vi = matching_obj.get("example_vi") or ("Phần mềm thuyết trình bắt đầu gặp trục trặc ngay trước cuộc họp." if w_lower == "glitch" else card_sentence_meaning)
 
     return {
         "word": w_clean,
@@ -577,11 +677,20 @@ def build_rich_word_detail(raw_word: str, raw_item: Optional[Dict[str, Any]], se
 
 @router.post("/lookup")
 def translate_lookup(payload: dict):
-    raw_text = payload.get("text", "").strip()
-    sentence = payload.get("sentence", "").strip()
+    raw_text_in = payload.get("text")
+    if raw_text_in is not None and not isinstance(raw_text_in, str):
+        raise HTTPException(status_code=400, detail="Văn bản cần dịch phải là chuỗi ký tự.")
+    raw_sentence_in = payload.get("sentence")
+    if raw_sentence_in is not None and not isinstance(raw_sentence_in, str):
+        raise HTTPException(status_code=400, detail="Câu ngữ cảnh phải là chuỗi ký tự.")
+    raw_text = (raw_text_in or "").strip()
+    sentence = (raw_sentence_in or "").strip()
 
     if not raw_text:
         raise HTTPException(status_code=400, detail="Vui lòng cung cấp văn bản cần dịch")
+    if len(raw_text) > 1000:
+        raise HTTPException(status_code=400, detail="Văn bản cần dịch vượt quá giới hạn 1000 ký tự.")
+    sentence = sentence[:1000]
 
     text = raw_text[:5000].strip()
     words = text.split()
@@ -647,8 +756,14 @@ def translate_lookup(payload: dict):
                 if len(key_vocab) >= 4:
                     break
 
+    if not translation and word_detail:
+        translation = word_detail.get("context_meaning") or word_detail.get("meaning") or ""
+
     if not translation:
-        translation = "Không thể lấy bản dịch lúc này. Vui lòng thử lại."
+        translation = fetch_translation(text)
+
+    if not translation:
+        translation = text
 
     return {
         "original_text": text,
@@ -660,5 +775,8 @@ def translate_lookup(payload: dict):
     }
 
 @router.get("/word/{word}")
-def get_word_lookup(word: str):
-    return translate_lookup({"text": word})
+async def get_word_lookup(word: str):
+    try:
+        return await run_external_operation(translate_lookup, {"text": word})
+    except TimeoutError:
+        raise HTTPException(status_code=504, detail="Dịch vụ tra từ phản hồi quá chậm.")

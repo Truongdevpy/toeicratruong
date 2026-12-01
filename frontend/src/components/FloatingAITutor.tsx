@@ -1,4 +1,5 @@
 import { formatDisplayTime } from '../utils/time';
+import { useSafeTimers } from '../hooks/useSafeTimers';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   Sparkles,
@@ -31,6 +32,7 @@ interface FloatingAITutorProps {
   onOpenAuth?: (tab?: 'login' | 'register') => void;
   onNavigate?: (path: string) => void;
   showFloatingChat?: boolean;
+  hideTrigger?: boolean;
 }
 
 interface ChatMessage {
@@ -38,6 +40,9 @@ interface ChatMessage {
   sender: 'ai' | 'user';
   text: string;
   action?: string;
+  ai_used?: boolean;
+  provider?: string;
+  model?: string;
   quiz?: {
     question: string;
     options: any;
@@ -97,9 +102,11 @@ export const FloatingAITutor: React.FC<FloatingAITutorProps> = ({
   onClose,
   onOpenAuth,
   onNavigate: _onNavigate,
-  showFloatingChat = true
+  showFloatingChat = true,
+  hideTrigger = false
 }) => {
   const { user, profile, refreshMe } = useAuth();
+  const { setSafeTimeout } = useSafeTimers();
 
   const [activeTab, setActiveTab] = useState<'chat' | 'memory' | 'history'>('chat');
   const [isMaximized, setIsMaximized] = useState(false);
@@ -108,6 +115,8 @@ export const FloatingAITutor: React.FC<FloatingAITutorProps> = ({
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [inputText, setInputText] = useState('');
   const [loading, setLoading] = useState(false);
+  const pendingMessage = useRef(false);
+  const [failedMessage, setFailedMessage] = useState<{ text: string; action?: string } | null>(null);
   const [conversationId, setConversationId] = useState<number | undefined>(undefined);
   const [conversations, setConversations] = useState<TutorConversation[]>([]);
   const [selectedQuizAnswers, setSelectedQuizAnswers] = useState<Record<string, string>>({});
@@ -122,6 +131,16 @@ export const FloatingAITutor: React.FC<FloatingAITutorProps> = ({
   const [newWeakAreaInput, setNewWeakAreaInput] = useState('');
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const sessionSeqRef = useRef(0);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      sessionSeqRef.current += 1;
+    };
+  }, []);
   useEffect(() => {
     if (profile) {
       if (profile.target_score) setTargetScore(Number(profile.target_score) || 650);
@@ -132,7 +151,7 @@ export const FloatingAITutor: React.FC<FloatingAITutorProps> = ({
     }
   }, [profile]);
 
-  const loadMemoryData = async () => {
+  const loadMemoryData = useCallback(async () => {
     try {
       const res = await api.getTutorMemory();
       if (res && res.status === 'success') {
@@ -144,7 +163,7 @@ export const FloatingAITutor: React.FC<FloatingAITutorProps> = ({
     } catch {
       // Keep defaults
     }
-  };
+  }, []);
 
   const loadConversations = useCallback(async () => {
     try {
@@ -157,7 +176,7 @@ export const FloatingAITutor: React.FC<FloatingAITutorProps> = ({
     }
   }, []);
 
-  const initWelcomeMessage = () => {
+  const initWelcomeMessage = useCallback(() => {
     const safeList = normalizeWeakAreas(weakAreas);
     const weakList = safeList.length > 0 ? safeList.join(', ') : 'Part 5 & Part 2';
     setMessages([
@@ -168,31 +187,35 @@ export const FloatingAITutor: React.FC<FloatingAITutorProps> = ({
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
       }
     ]);
-  };
+  }, [currentScore, targetScore, user?.full_name, weakAreas]);
 
+  const userId = user?.id;
   useEffect(() => {
-    if (user) {
-      loadMemoryData();
-      loadConversations();
+    if (userId && isOpen) {
+      void loadMemoryData();
+      void loadConversations();
     }
-  }, [user]);
+  }, [isOpen, userId, loadMemoryData, loadConversations]);
 
   useEffect(() => {
     if (messages.length === 0) {
       initWelcomeMessage();
     }
-  }, [targetScore, weakAreas, user]);
+  }, [messages.length, initWelcomeMessage]);
 
   useEffect(() => {
     if (isOpen && activeTab === 'chat') {
-      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+      if (typeof messagesEndRef.current?.scrollIntoView === 'function') messagesEndRef.current.scrollIntoView({ behavior: 'smooth' });
     }
   }, [messages, loading, isOpen, activeTab]);
 
 
   const handleSendMessage = useCallback(async (textToSend?: string, actionType?: string) => {
     const text = textToSend || inputText;
-    if (!text.trim() || loading) return;
+    if (!text.trim() || loading || pendingMessage.current) return;
+    pendingMessage.current = true;
+    setFailedMessage(null);
+    const reqSeq = sessionSeqRef.current;
 
     const userMsg: ChatMessage = {
       id: `usr-${Date.now()}`,
@@ -212,6 +235,7 @@ export const FloatingAITutor: React.FC<FloatingAITutorProps> = ({
         action: actionType,
         conversation_id: conversationId
       });
+      if (!isMountedRef.current || reqSeq !== sessionSeqRef.current) return;
 
       if (res && res.conversation_id && !conversationId) {
         setConversationId(res.conversation_id);
@@ -221,45 +245,40 @@ export const FloatingAITutor: React.FC<FloatingAITutorProps> = ({
       const aiMsg: ChatMessage = {
         id: `ai-${Date.now()}`,
         sender: 'ai',
-        text: res?.reply || 'Tôi đã tiếp nhận câu hỏi của bạn. Cùng phân tích bẫy đề ETS nhé!',
+        text: res?.reply || 'Không nhận được phản hồi từ Gia sư AI.',
         action: res?.action,
+        ai_used: res?.ai_used,
+        provider: res?.provider,
+        model: res?.model,
         quiz: res?.quiz || (res?.quiz_data && res.quiz_data[0]),
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
       };
 
       setMessages((prev) => [...prev, aiMsg]);
     } catch (err: any) {
+      if (!isMountedRef.current || reqSeq !== sessionSeqRef.current) return;
       const errMsg = err?.message || '';
-      let simulatedReply = '';
+      const errorReply = err?.status === 429 && errMsg
+        ? `⚠️ ${errMsg}`
+        : `⚠️ Không thể kết nối Gia sư AI lúc này (${errMsg || 'Lỗi kết nối máy chủ'}). Vui lòng thử lại.`;
 
-      if (errMsg.includes('403') || errMsg.includes('giới hạn')) {
-        simulatedReply = '⚠️ Tài khoản gói thường giới hạn 3 lượt hỏi AI mỗi ngày. Nâng cấp VIP Pro để hỏi Gia sư AI cá nhân hóa không giới hạn!';
-      } else {
-        simulatedReply = `Về chủ điểm "${text}":\n\n💡 **Mẹo Socratic Gia sư AI 5s:**\n- Trong Part 5 & 6 TOEIC, luôn xác định **vị trí chỗ trống** (đứng sau giới từ, liên từ hay động từ chính).\n- Loại trừ ngay các phương án gây nhiễu cùng gốc từ nhưng sai hậu tố (suffixes).\n\n👉 Bạn muốn thử sức ngay với 1 câu hỏi kiểm tra nhanh dạng này không?`;
-      }
-
+      if (err?.isNetworkError || err?.status >= 500) setFailedMessage({ text, action: actionType });
       setMessages((prev) => [
         ...prev,
         {
           id: `ai-${Date.now()}`,
           sender: 'ai',
-          text: simulatedReply,
-          quiz: actionType === 'quiz' ? {
-            question: 'The newly hired director is expected ________ the quarterly productivity report by Friday.',
-            options: {
-              A: 'to submit',
-              B: 'submitting',
-              C: 'submit',
-              D: 'submission'
-            },
-            correct: 'A',
-            explanation: 'Cấu trúc "be expected to V-infinitive" (được kỳ vọng sẽ làm gì).'
-          } : undefined,
+          text: errorReply,
+          ai_used: false,
+          provider: 'error',
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
         }
       ]);
     } finally {
-      setLoading(false);
+      pendingMessage.current = false;
+      if (isMountedRef.current && reqSeq === sessionSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [inputText, loading, conversationId, loadConversations]);
 
@@ -273,7 +292,7 @@ export const FloatingAITutor: React.FC<FloatingAITutorProps> = ({
         ai_memory_notes: aiMemoryNotes
       });
       setMemorySavedNotice(true);
-      setTimeout(() => setMemorySavedNotice(false), 3000);
+      setSafeTimeout(() => setMemorySavedNotice(false), 3000);
       if (refreshMe) {
         refreshMe();
       }
@@ -317,25 +336,35 @@ export const FloatingAITutor: React.FC<FloatingAITutorProps> = ({
   };
 
   const handleStartNewConversation = async () => {
+    setFailedMessage(null);
+    const reqSeq = ++sessionSeqRef.current;
+    setLoading(false);
+    initWelcomeMessage();
+    setSelectedQuizAnswers({});
+    setActiveTab('chat');
     try {
       const res = await api.createTutorConversation('Hội thoại mới');
+      if (!isMountedRef.current || reqSeq !== sessionSeqRef.current) return;
       if (res && res.conversation) {
         setConversationId(res.conversation.id);
         setConversations((prev) => [res.conversation, ...(Array.isArray(prev) ? prev : [])]);
       }
     } catch {
-      setConversationId(undefined);
+      if (isMountedRef.current && reqSeq === sessionSeqRef.current) {
+        setConversationId(undefined);
+      }
     }
-    initWelcomeMessage();
-    setSelectedQuizAnswers({});
-    setActiveTab('chat');
   };
 
   const handleSelectConversation = async (conv: TutorConversation) => {
+    setFailedMessage(null);
+    const reqSeq = ++sessionSeqRef.current;
+    setLoading(false);
     setConversationId(conv.id);
     setActiveTab('chat');
     try {
       const res = await api.getTutorMessages(conv.id);
+      if (!isMountedRef.current || reqSeq !== sessionSeqRef.current) return;
       if (res && Array.isArray(res.messages) && res.messages.length > 0) {
         const loaded: ChatMessage[] = res.messages.map((m: any) => ({
           id: `db-${m.id}`,
@@ -388,12 +417,13 @@ export const FloatingAITutor: React.FC<FloatingAITutorProps> = ({
   ];
   // If floating window is closed, render the floating trigger button
   if (!isOpen) {
+    if (hideTrigger) return null;
     return (
-      <aside aria-label="Gia sư AI cá nhân hóa" className={`fixed bottom-4 ${showFloatingChat ? 'right-32 sm:right-36' : 'right-4 sm:right-6'} sm:bottom-6 z-[8000] print:hidden transition-all duration-200`}>
+      <aside aria-label="Gia sư AI cá nhân hóa" className={`fixed ${showFloatingChat ? 'bottom-[calc(120px+env(safe-area-inset-bottom,0px))] max-[420px]:bottom-[calc(124px+env(safe-area-inset-bottom,0px))]' : 'bottom-[calc(68px+env(safe-area-inset-bottom,0px))]'} lg:top-20 lg:bottom-auto ${showFloatingChat ? 'right-32 sm:right-36' : 'right-4 sm:right-6'} sm:bottom-6 z-[8000] print:hidden transition-all duration-200 animate-float-gentle`}>
         <button
           type="button"
           onClick={onToggle}
-          className="group relative flex items-center gap-2 bg-gradient-to-r from-violet-600 via-indigo-600 to-blue-600 hover:from-violet-700 hover:via-indigo-700 hover:to-blue-700 text-white font-bold text-sm px-4 py-2.5 rounded-full shadow-lg shadow-indigo-500/25 transition-all hover:scale-105 active:scale-95 cursor-pointer select-none"
+          className="group relative flex items-center gap-2 bg-gradient-to-r from-violet-600 via-indigo-600 to-blue-600 hover:from-violet-700 hover:via-indigo-700 hover:to-blue-700 text-white font-bold text-sm px-4 py-2.5 min-h-[44px] rounded-lg shadow-lg shadow-indigo-500/25 transition-all hover:scale-105 active:scale-95 cursor-pointer select-none animate-ai-breathe max-[420px]:h-11 max-[420px]:w-11 max-[420px]:justify-center max-[420px]:p-0"
           title="Mở Gia sư AI cá nhân hóa & Trí nhớ học tập"
         >
           <div className="relative flex items-center justify-center w-6 h-6 rounded-lg bg-white/20 backdrop-blur-xs">
@@ -402,7 +432,7 @@ export const FloatingAITutor: React.FC<FloatingAITutorProps> = ({
             <span className="absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-400 ring-2 ring-indigo-600 animate-pulse" />
           </div>
           <span className="tracking-wide hidden sm:inline">Gia sư AI cá nhân hóa</span>
-          <span className="tracking-wide sm:hidden">Gia sư AI</span>
+          <span className="tracking-wide sm:hidden max-[420px]:sr-only">Gia sư AI</span>
         </button>
       </aside>
     );
@@ -414,10 +444,10 @@ export const FloatingAITutor: React.FC<FloatingAITutorProps> = ({
   return (
     <div
       aria-label="Cửa sổ Gia sư AI cá nhân hóa"
-      className={`fixed z-[8550] print:hidden transition-all duration-200 ease-out flex flex-col bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden ${
+      className={`fixed z-[8550] print:hidden transition-all duration-200 ease-out flex flex-col bg-white rounded-xl shadow-2xl border border-slate-200 overflow-hidden ${
         isMaximized
           ? 'bottom-2 left-2 right-2 top-14 sm:left-auto sm:top-auto sm:bottom-6 sm:right-6 sm:w-[760px] sm:h-[86vh] sm:max-h-[820px]'
-          : 'bottom-3 right-3 left-3 sm:left-auto sm:bottom-6 sm:right-6 w-auto sm:w-[450px] h-[620px] max-h-[calc(100vh-70px)]'
+          : 'bottom-3 right-3 left-3 sm:left-auto sm:bottom-6 sm:right-6 w-auto sm:w-[450px] h-[620px] max-h-[calc(100vh-70px)] max-lg:top-16 max-lg:bottom-16 max-lg:h-auto max-lg:max-h-none'
       }`}
     >
       {/* Header */}
@@ -426,7 +456,7 @@ export const FloatingAITutor: React.FC<FloatingAITutorProps> = ({
           <button
             type="button"
             onClick={() => setActiveTab('chat')}
-            className="relative w-9 h-9 rounded-xl bg-gradient-to-tr from-violet-600 to-indigo-500 flex items-center justify-center shadow-md shrink-0 text-white font-bold cursor-pointer hover:scale-105 transition-transform"
+            className="relative w-9 h-9 rounded-lg bg-gradient-to-tr from-violet-600 to-indigo-500 flex items-center justify-center shadow-md shrink-0 text-white font-bold cursor-pointer hover:scale-105 transition-transform"
             title="Màn hình trò chuyện"
           >
             <Bot className="w-5 h-5" />
@@ -482,7 +512,7 @@ export const FloatingAITutor: React.FC<FloatingAITutorProps> = ({
             onClick={() => setActiveTab((prev) => (prev === 'memory' ? 'chat' : 'memory'))}
             className={`p-1.5 rounded-lg transition-colors cursor-pointer relative ${
               activeTab === 'memory'
-                ? 'text-white bg-violet-600 shadow-xs ring-2 ring-violet-400/40'
+                ? 'text-white bg-[#1E3A8A] shadow-xs ring-2 ring-indigo-400/40'
                 : 'text-slate-300 hover:text-white hover:bg-white/10'
             }`}
             title="Cài đặt Trí nhớ & Phong cách học"
@@ -545,7 +575,7 @@ export const FloatingAITutor: React.FC<FloatingAITutorProps> = ({
                   key={idx}
                   type="button"
                   onClick={() => handleSendMessage(q.text, q.action)}
-                  className="text-xs font-semibold px-2.5 py-1 rounded-full bg-slate-100 hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 border border-slate-200/90 hover:border-indigo-300 transition-all shrink-0 cursor-pointer whitespace-nowrap active:scale-95"
+                  className="text-xs font-semibold px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 border border-slate-200/90 hover:border-indigo-300 transition-all shrink-0 cursor-pointer whitespace-nowrap active:scale-95"
                 >
                   {q.label}
                 </button>
@@ -564,7 +594,7 @@ export const FloatingAITutor: React.FC<FloatingAITutorProps> = ({
                     <div
                       className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 text-xs font-bold ${
                         isUser
-                          ? 'bg-blue-600 text-white'
+                          ? 'bg-[#1E3A8A] text-white'
                           : 'bg-gradient-to-tr from-violet-600 to-indigo-600 text-white shadow-xs'
                       }`}
                     >
@@ -572,12 +602,25 @@ export const FloatingAITutor: React.FC<FloatingAITutorProps> = ({
                     </div>
 
                     <div
-                      className={`max-w-[85%] rounded-2xl p-3 text-xs sm:text-[13px] leading-relaxed space-y-2 ${
+                      className={`max-w-[85%] rounded-xl p-3 text-xs sm:text-[13px] leading-relaxed space-y-2 ${
                         isUser
-                          ? 'bg-blue-600 text-white rounded-tr-none shadow-xs'
+                          ? 'bg-[#1E3A8A] text-white rounded-tr-none shadow-xs'
                           : 'bg-white border border-slate-200 text-slate-800 rounded-tl-none shadow-xs'
                       }`}
                     >
+                      {!isUser && msg.ai_used !== undefined && (
+                        <div className="flex items-center gap-1.5">
+                          <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                            msg.ai_used
+                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                              : 'bg-amber-50 text-amber-800 border border-amber-200'
+                          }`}>
+                            {msg.ai_used
+                              ? `${msg.provider || 'AI'}${msg.model ? ` • ${msg.model}` : ''}`
+                              : 'Chưa kết nối được AI Pool'}
+                          </span>
+                        </div>
+                      )}
                       <div className="whitespace-pre-line">
                         {(msg.text || '').split('\n\n').map((para, pIdx) => (
                           <p key={pIdx} className="mb-1.5 last:mb-0">
@@ -650,6 +693,11 @@ export const FloatingAITutor: React.FC<FloatingAITutorProps> = ({
                 );
               })}
 
+              {failedMessage && !loading && (
+                <button type="button" className="text-sm font-semibold text-[#1E3A8A] dark:text-blue-300" onClick={() => {
+                  void handleSendMessage(failedMessage.text, failedMessage.action);
+                }}>Thử lại</button>
+              )}
               {loading && (
                 <div className="flex items-center gap-2 text-xs text-indigo-700 bg-indigo-50/80 p-2.5 rounded-xl border border-indigo-100 animate-pulse w-fit">
                   <Loader2 className="w-4 h-4 animate-spin text-indigo-600" />
@@ -689,7 +737,7 @@ export const FloatingAITutor: React.FC<FloatingAITutorProps> = ({
                   value={inputText}
                   onChange={(e) => setInputText(e.target.value)}
                   placeholder="Hỏi Gia sư AI về ngữ pháp, từ vựng, bẫy Part 1-7..."
-                  className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-200 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 text-xs text-slate-800 outline-none transition-all placeholder:text-slate-400"
+                  className="flex-1 px-3.5 py-2.5 rounded-lg border border-slate-200 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 text-xs text-slate-800 outline-none transition-all placeholder:text-slate-400"
                   disabled={loading}
                 />
                 <button
@@ -851,7 +899,7 @@ export const FloatingAITutor: React.FC<FloatingAITutorProps> = ({
                   type="button"
                   onClick={handleSaveMemory}
                   disabled={memorySaving}
-                  className="flex-1 py-2.5 px-4 bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-700 hover:to-indigo-700 text-white font-bold text-xs rounded-xl shadow-md shadow-indigo-500/20 transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  className="flex-1 py-2.5 px-4 bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-700 hover:to-indigo-700 text-white font-bold text-xs rounded-lg shadow-md shadow-indigo-500/20 transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
                   {memorySaving ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
@@ -864,7 +912,7 @@ export const FloatingAITutor: React.FC<FloatingAITutorProps> = ({
                 <button
                   type="button"
                   onClick={handleResetMemory}
-                  className="py-2.5 px-3 bg-slate-100 hover:bg-slate-200 text-slate-600 text-xs font-bold rounded-xl transition-colors cursor-pointer"
+                  className="py-2.5 px-3 bg-slate-100 hover:bg-slate-200 text-slate-600 text-xs font-bold rounded-lg transition-colors cursor-pointer"
                   title="Đặt lại mặc định"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />

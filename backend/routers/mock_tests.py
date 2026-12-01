@@ -1,5 +1,7 @@
+import hashlib
 import re
 from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 import json
 import os
@@ -7,8 +9,12 @@ from pathlib import Path
 from database import get_db
 import models
 from typing import Optional
-from auth import get_current_user, get_current_user_optional
+from auth import get_current_user, get_current_user_optional, is_user_vip_active
+from routers.tests import _is_free_basic_test
 from personalization_engine import calculate_toeic_score
+from media_resolver import resolve_media_url as _global_resolve_media
+import logging
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/mock-tests", tags=["mock-tests"])
 
@@ -17,12 +23,39 @@ CATALOG_PATH = WEB_READY_DIR / "tests_catalog.json"
 MOCK_DIR = WEB_READY_DIR / "mock_tests"
 
 def load_catalog():
+    from routers import tests as tests_router
+    if CATALOG_PATH == tests_router.CATALOG_PATH and MOCK_DIR == tests_router.MOCK_DIR:
+        return tests_router.get_catalog()
     if CATALOG_PATH.exists():
         try:
-            return json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
+            raw = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
+            valid = []
+            for t in raw:
+                if not isinstance(t, dict):
+                    continue
+                if t.get("status") == "pending_source" or tests_router._is_practice_only_mock_source(t):
+                    continue
+                fname = t.get("file_name") or f"{t.get('id')}.json"
+                if (MOCK_DIR / fname).is_file() or (MOCK_DIR / f"{t.get('id')}.json").is_file():
+                    valid.append(t)
+            return valid
         except Exception:
             return []
     return []
+
+
+def _resolve_catalog_entry_name(test_id: str) -> str:
+    clean_id = str(test_id or "").removesuffix(".json").strip().lower()
+    if not clean_id:
+        return ""
+    for t in load_catalog():
+        if (
+            str(t.get("id", "")).strip().lower() == clean_id
+            or str(t.get("test_id", "")).strip().lower() == clean_id
+            or str(t.get("slug", "")).strip().lower() == clean_id
+        ):
+            return str(t.get("name") or t.get("title") or "")
+    return ""
 
 
 def compute_difficulty(t_name: str, t_type: str, t_id: str) -> str:
@@ -31,7 +64,8 @@ def compute_difficulty(t_name: str, t_type: str, t_id: str) -> str:
         return "Hard"
     if "old" in name_lower or t_type in ("sw_speaking", "sw_writing") or "sample" in name_lower:
         return "Easy"
-    h = abs(hash(t_id or t_name)) % 3
+    digest = hashlib.md5((t_id or t_name or "").encode("utf-8")).hexdigest()
+    h = int(digest[:8], 16) % 3
     if h == 0:
         return "Easy"
     elif h == 1:
@@ -62,11 +96,25 @@ def get_topic_title(collection_id: str, name: str) -> str:
 
 def resolve_media_url(local_rel_path, remote_url):
     if local_rel_path:
-        clean = local_rel_path.replace("\\", "/")
+        clean = str(local_rel_path).replace("\\", "/").strip()
+        if clean.startswith(("/media/", "/dautoeic_media/", "/data/", "/api/", "http://", "https://")):
+            return _global_resolve_media(clean) or None
         if clean.startswith("data/"):
             return f"/{clean}"
         return f"/data/{clean}"
-    return remote_url or None
+    if remote_url:
+        return _global_resolve_media(str(remote_url).strip()) or None
+    return None
+
+def _safe_part_int(val, default: int = 1) -> int:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        p = int(val)
+        return p if 1 <= p <= 7 else default
+    except (ValueError, TypeError, OverflowError):
+        return default
+
 
 @router.get("")
 def get_mock_tests(
@@ -80,7 +128,7 @@ def get_mock_tests(
     if not catalog:
         # Fallback to simulated tests if catalog missing
         catalog = [
-            {"id": f"test-{i}", "name": f"Crack TOEIC Vol 2 - Test {String(i).padStart(2, '0')}", "site": "dautoeic", "total_questions": 200, "duration_minutes": 120, "test_type": "lr_full"}
+            {"id": f"test-{i}", "name": f"Crack TOEIC Vol 2 - Test {i:02d}", "site": "dautoeic", "total_questions": 200, "duration_minutes": 120, "test_type": "lr_full"}
             for i in range(1, 11)
         ]
 
@@ -92,7 +140,28 @@ def get_mock_tests(
         filtered = [t for t in filtered if t.get("test_type") == test_type]
     if isinstance(search, str) and search:
         s_lower = search.lower()
-        filtered = [t for t in filtered if s_lower in t.get("name", "").lower() or s_lower in t.get("slug", "").lower()]
+        filtered = [t for t in filtered if s_lower in str(t.get("name") or "").lower() or s_lower in str(t.get("slug") or "").lower()]
+
+    attempt_stats = {}
+    if db is not None:
+        try:
+            rows = (
+                db.query(
+                    models.TestAttempt.test_id,
+                    func.count(models.TestAttempt.id),
+                    func.avg(models.TestAttempt.total_score),
+                )
+                .group_by(models.TestAttempt.test_id)
+                .all()
+            )
+            for row_tid, row_cnt, row_avg in rows:
+                if row_tid:
+                    attempt_stats[str(row_tid)] = (
+                        int(row_cnt or 0),
+                        round(float(row_avg)) if row_avg is not None else 0,
+                    )
+        except Exception:
+            attempt_stats = {}
 
     tests_summary = []
     for idx, t in enumerate(filtered):
@@ -105,7 +174,7 @@ def get_mock_tests(
             year = 2024
         elif "2023" in t_name or "2023" in t.get("slug", ""):
             year = 2023
-        elif "old" in t.get("slug", "").lower():
+        elif "old" in str(t.get("slug") or "").lower():
             year = 2020
 
         sections = ["Listening (100 câu)", "Reading (100 câu)"]
@@ -120,14 +189,14 @@ def get_mock_tests(
             "site": t.get("site", "study4"),
             "test_type": t_type,
             "year": year,
-            "attempts": 750 + ((hash(t_id) % 500) if t_id else 0),
-            "avg_score": 615 + ((hash(t_name) % 60) if t_name else 0),
+            "attempts": attempt_stats.get(str(t_id), (0, 0))[0],
+            "avg_score": attempt_stats.get(str(t_id), (0, 0))[1],
             "total_questions": t.get("total_questions", 200),
             "duration_minutes": t.get("duration_minutes", 120),
             "topic": get_topic_title(t.get("collection_id"), t_name),
             "parts": [1, 2, 3, 4, 5, 6, 7] if t_type == "lr_full" else ([11] if t_type == "sw_speaking" else [8]),
             "difficulty": compute_difficulty(t_name, t_type, t_id),
-            "is_vip": not (idx == 0 or "test 01" in t_name.lower() or "test 1" in t_name.lower() or "sample" in t_name.lower()),
+            "is_vip": not _is_free_basic_test(t_id, t_name),
             "sections": sections
         })
 
@@ -149,14 +218,9 @@ def get_mock_test_detail(
         raise HTTPException(status_code=401, detail="Vui lòng đăng nhập để vào phòng thi thử TOEIC.")
 
     clean_id = test_id.removesuffix('.json').lower()
-    is_vip_user = user.role in ["vip", "admin"] or getattr(user, "is_vip", False)
-    is_basic_test = (
-        clean_id in ["test-1", "test_01", "test-01", "ets-2024-test-01"]
-        or "test 01" in clean_id
-        or "test 1" in clean_id
-        or "test1" in clean_id
-        or "sample" in clean_id
-    )
+    is_vip_user = is_user_vip_active(user)
+    entry_name = _resolve_catalog_entry_name(clean_id)
+    is_basic_test = _is_free_basic_test(clean_id, entry_name)
     if not is_vip_user and not is_basic_test:
         raise HTTPException(
             status_code=403,
@@ -179,7 +243,7 @@ def get_mock_test_detail(
             questions = []
             for q in raw_qs:
                 opts = q.get("options") or {}
-                part_num = q.get("part", 1)
+                part_num = _safe_part_int(q.get("part"), 1)
                 section = "listening" if part_num <= 4 else "reading"
                 
                 audio_url = resolve_media_url(q.get("local_audio"), q.get("audio_url"))
@@ -197,13 +261,7 @@ def get_mock_test_detail(
                     "option_d": opts.get("D"),
                     "audio_url": audio_url,
                     "image_url": image_url,
-                    "passage_text": q.get("passage_text"),
-                    "transcript": q.get("transcript") or "",
-                    "evidence": q.get("evidence") or "",
-                    "evidence_vi": q.get("evidence_vi") or "",
-                    "paraphrase": q.get("paraphrase") or "",
-                    "explanation": q.get("explanation"),
-                    "correct_answer": q.get("correct_answer")
+                    "passage_text": q.get("passage_text")
                 })
 
             return {
@@ -214,38 +272,9 @@ def get_mock_test_detail(
                 "questions": questions
             }
         except Exception as e:
-            pass
+            logger.warning("MockTests read failed (line 223): %s", e)
 
-    # Fallback to cached questions in database
-    cached_qs = db.query(models.CachedQuestion).order_by(models.CachedQuestion.question_number.asc()).all()
-    questions = []
-    for i in range(1, 201):
-        part_num = 1 if i <= 6 else (2 if i <= 31 else (3 if i <= 70 else (4 if i <= 100 else (5 if i <= 130 else (6 if i <= 146 else 7)))))
-        section = "listening" if i <= 100 else "reading"
-        matched = next((q for q in cached_qs if q.question_number == i or (q.part == part_num and q.section == section)), None)
-        questions.append({
-            "id": matched.id if matched else f"sim-{test_id}-q{i}",
-            "question_number": i,
-            "part": part_num,
-            "section": section,
-            "question_text": matched.question_text if matched else f"Question {i}",
-            "option_a": matched.option_a if matched else "Option A",
-            "option_b": matched.option_b if matched else "Option B",
-            "option_c": matched.option_c if matched else "Option C",
-            "option_d": matched.option_d if matched else ("Option D" if part_num != 2 else None),
-            "audio_url": matched.audio_url if matched else None,
-            "image_url": matched.image_url if matched else None,
-            "passage_text": None,
-            "correct_answer": matched.correct_answer if matched else "A"
-        })
-
-    return {
-        "test_id": test_id,
-        "title": f"TOEIC Practice Test - {test_id.upper()}",
-        "total_questions": len(questions),
-        "duration_seconds": 7200,
-        "questions": questions
-    }
+    raise HTTPException(status_code=404, detail=f"Không tìm thấy đề thi: {test_id}")
 
 @router.post("/{test_id}/submit")
 def submit_mock_test(
@@ -254,35 +283,59 @@ def submit_mock_test(
     user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    answers = data.get("answers", {})  # question_id or number -> choice
-    time_spent = data.get("time_spent_seconds", 7200)
+    if not isinstance(data, dict):
+        raise HTTPException(status_code=400, detail="Payload không hợp lệ.")
+    clean_perm_id = str(test_id or "").removesuffix(".json").lower()
+    entry_name = _resolve_catalog_entry_name(clean_perm_id)
+    if not is_user_vip_active(user) and not _is_free_basic_test(clean_perm_id, entry_name):
+        raise HTTPException(
+            status_code=403,
+            detail="Gói Thường chỉ được thi thử Đề cơ bản Test 01. Vui lòng nâng cấp VIP Pro để nộp và chấm bài đề thi VIP!"
+        )
+    raw_answers = data.get("answers", {})  # question_id or number -> choice
+    if raw_answers is not None and not isinstance(raw_answers, dict):
+        raise HTTPException(status_code=400, detail="Danh sách đáp án phải là object.")
+    answers = raw_answers if isinstance(raw_answers, dict) else {}
+    raw_ts = data.get("time_spent_seconds", 7200)
+    if isinstance(raw_ts, bool):
+        time_spent = 7200
+    else:
+        try:
+            time_spent = min(14400, max(0, int(raw_ts))) if raw_ts is not None and str(raw_ts).strip() != "" else 7200
+        except (TypeError, ValueError, OverflowError):
+            time_spent = 7200
 
     # Load test detail to grade accurately
     clean_id = re.sub(r'[^a-zA-Z0-9_\-]', '', str(test_id or "").removesuffix(".json"))
     from routers.tests import find_test_file
     target_file = find_test_file(clean_id) if clean_id else None
 
-    real_qs = []
-    if target_file and target_file.exists():
-        try:
-            pkg = json.loads(target_file.read_text(encoding="utf-8"))
-            real_qs = pkg.get("questions", [])
-        except Exception:
-            pass
+    if not target_file or not target_file.exists():
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy đề thi: {test_id}")
+
+    try:
+        pkg = json.loads(target_file.read_text(encoding="utf-8"))
+        real_qs = pkg.get("questions", [])
+    except Exception as exc:
+        logger.warning("MockTests read failed: %s", exc)
+        raise HTTPException(status_code=500, detail="Lỗi đọc dữ liệu đề thi.")
 
     listening_correct = 0
     reading_correct = 0
     part_counts = {p: {"correct": 0, "total": 0} for p in range(1, 8)}
     review_items = []
 
-    total_q_count = len(real_qs) if real_qs else 200
+    if not real_qs:
+        raise HTTPException(status_code=404, detail="Đề thi chưa có dữ liệu câu hỏi.")
+
+    total_q_count = len(real_qs)
 
     for idx in range(total_q_count):
         if real_qs:
             q = real_qs[idx]
             q_id = q.get("id")
             q_num = q.get("question_number", idx + 1)
-            part_num = q.get("part", 1)
+            part_num = _safe_part_int(q.get("part"), 1)
             section = "listening" if part_num <= 4 else "reading"
             correct_key = (q.get("correct_answer") or "A").strip().upper()
             expl = q.get("explanation") or f"Đáp án đúng là {correct_key}."
@@ -317,7 +370,8 @@ def submit_mock_test(
             trans = ""
             v_trans = ""
 
-        user_choice = (answers.get(q_id) or answers.get(str(q_num)) or answers.get(f"q_{q_num}") or "").strip().upper()
+        raw_choice = answers.get(q_id) or answers.get(str(q_num)) or answers.get(f"q_{q_num}")
+        user_choice = raw_choice.strip().upper() if isinstance(raw_choice, str) else ""
         is_correct = (user_choice == correct_key and bool(user_choice))
 
         if part_num in part_counts:
@@ -351,8 +405,8 @@ def submit_mock_test(
             "image_url": q_image
         })
 
-    l_total = sum(part_counts[p]["total"] for p in [1, 2, 3, 4]) or 100
-    r_total = sum(part_counts[p]["total"] for p in [5, 6, 7]) or 100
+    l_total = sum(part_counts[p]["total"] for p in [1, 2, 3, 4])
+    r_total = sum(part_counts[p]["total"] for p in [5, 6, 7])
 
     total_score, l_score, r_score = calculate_toeic_score(
         listening_correct, l_total,
@@ -370,16 +424,45 @@ def submit_mock_test(
             "accuracy": pct
         }
 
-    sorted_parts = sorted(part_breakdown.values(), key=lambda x: x["accuracy"])
+    active_parts = [v for v in part_breakdown.values() if v["total"] > 0]
+    sorted_parts = sorted(active_parts, key=lambda x: x["accuracy"])
     weakest = sorted_parts[0] if sorted_parts else {"part": 5, "accuracy": 0}
     strongest = sorted_parts[-1] if sorted_parts else {"part": 1, "accuracy": 100}
 
-    if user and user.profile:
-        user.profile.current_score = total_score
-        user.profile.today_minutes_completed += min(120, int(time_spent / 60))
+    attempt_id = None
+    if user and db is not None:
+        total_qs = len(review_items) or (l_total + r_total)
+        total_correct_cnt = listening_correct + reading_correct
+        accuracy_pct = round((total_correct_cnt / max(1, total_qs)) * 100.0, 1)
+        attempt_rec = models.TestAttempt(
+            user_id=user.id,
+            test_id=test_id,
+            test_title=pkg.get("meta", {}).get("name", test_id) if isinstance(pkg, dict) and isinstance(pkg.get("meta"), dict) else test_id,
+            test_type="lr_full",
+            mode="full",
+            total_score=total_score,
+            listening_score=l_score,
+            reading_score=r_score,
+            listening_correct=f"{listening_correct}/{l_total}",
+            reading_correct=f"{reading_correct}/{r_total}",
+            total_correct=total_correct_cnt,
+            total_questions=total_qs,
+            accuracy=accuracy_pct,
+            time_spent_seconds=time_spent,
+            answers_json=json.dumps(answers, ensure_ascii=False),
+            review_json=json.dumps(review_items, ensure_ascii=False),
+        )
+        db.add(attempt_rec)
+        if user.profile:
+            if total_score > (user.profile.current_score or 0):
+                user.profile.current_score = total_score
+            user.profile.today_minutes_completed = (user.profile.today_minutes_completed or 0) + min(120, int(time_spent / 60))
         db.commit()
+        db.refresh(attempt_rec)
+        attempt_id = attempt_rec.id
 
     return {
+        "attempt_id": attempt_id,
         "test_id": test_id,
         "total_score": total_score,
         "listening_score": l_score,

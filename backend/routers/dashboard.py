@@ -1,3 +1,4 @@
+import re
 # -*- coding: utf-8 -*-
 from datetime import datetime
 from fastapi import APIRouter, Depends
@@ -6,9 +7,25 @@ import json
 from database import get_db
 import models
 from auth import get_current_user
-from streak_service import calculate_user_streak, calculate_study_hours
+from streak_service import calculate_user_streak, calculate_study_hours, calculate_study_heatmap, get_user_active_dates
+from timezone_utils import utc_now
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
+
+def derive_weak_areas(attempts):
+    part_stats = {}
+    for attempt in attempts:
+        if attempt.part is None:
+            continue
+        stats = part_stats.setdefault(int(attempt.part), [0, 0])
+        stats[0] += 1
+        stats[1] += 1 if attempt.is_correct else 0
+    weak = []
+    for part, (count, correct) in sorted(part_stats.items(), key=lambda item: (item[1][1] / max(1, item[1][0]), item[0])):
+        accuracy = round(correct / max(1, count) * 100)
+        if accuracy < 70:
+            weak.append(f"Part {part} · Độ chính xác {accuracy}% ({count} câu)")
+    return weak or ["Chưa đủ dữ liệu để xác định điểm yếu"]
 
 @router.get("/overview")
 def get_dashboard_overview(
@@ -18,12 +35,13 @@ def get_dashboard_overview(
     profile = user.profile
     path = user.learning_path
 
-    current_score = profile.current_score if profile else 425
-    target_score = profile.target_score if profile else 650
-    daily_minutes = profile.daily_minutes if profile else 45
+    current_score = profile.current_score if (profile and profile.current_score is not None) else 0
+    target_score = profile.target_score if (profile and profile.target_score) else 650
+    daily_minutes = profile.daily_minutes if (profile and profile.daily_minutes) else 45
 
     # 1. Real streak and study time calculation from DB
-    streak_info = calculate_user_streak(user.id, db)
+    active_dates = get_user_active_dates(user.id, db)
+    streak_info = calculate_user_streak(user.id, db, active_dates=active_dates)
     study_info = calculate_study_hours(user.id, db)
 
     today_completed = study_info["today_minutes"]
@@ -42,15 +60,28 @@ def get_dashboard_overview(
         ).first()
 
     continue_learning = {
-        "title": active_node.title if active_node else "Vocabulary 500 (Văn phòng & Công sở)",
+        "title": active_node.title if active_node else "Bắt đầu lộ trình luyện thi TOEIC",
         "skill": active_node.skill if active_node else "Vocabulary",
-        "progress_pct": active_node.progress_pct if active_node else 65,
-        "description": active_node.description if active_node else "Luyện tập 15 từ vựng công sở tiếp theo.",
+        "progress_pct": active_node.progress_pct if active_node else 0,
+        "description": active_node.description if active_node else "Chọn một kỹ năng bên dưới hoặc làm bài đánh giá năng lực để khởi động.",
         "link": f"/practice/{active_node.skill.lower()}" if active_node and active_node.skill.lower() in ["listening", "reading", "grammar", "vocabulary"] else "/practice/vocabulary"
     }
 
-    # 2. Fetch real question attempts for skill accuracy
-    q_attempts = db.query(models.QuestionAttempt).filter(models.QuestionAttempt.user_id == user.id).all()
+    # 2. Fetch real question attempt columns (lightweight projection) for skill accuracy
+    from types import SimpleNamespace
+    q_rows = (
+        db.query(
+            models.QuestionAttempt.part,
+            models.QuestionAttempt.section,
+            models.QuestionAttempt.topic,
+            models.QuestionAttempt.is_correct,
+        )
+        .filter(models.QuestionAttempt.user_id == user.id)
+        .order_by(models.QuestionAttempt.id.desc())
+        .limit(5000)
+        .all()
+    )
+    q_attempts = [SimpleNamespace(part=r[0], section=r[1], topic=r[2], is_correct=r[3]) for r in q_rows]
     total_attempts = len(q_attempts)
     correct_attempts = sum(1 for q in q_attempts if q.is_correct)
 
@@ -71,24 +102,41 @@ def get_dashboard_overview(
         "vocabulary": calc_skill_acc(vocab_attempts) if vocab_attempts else 0
     }
 
-    weak_areas = json.loads(profile.weak_areas) if profile and profile.weak_areas else [
-        "Listening Part 3 (Hội thoại có biểu đồ)",
-        "Word Form (Hậu tố từ loại danh từ -al, -ive)",
-        "Reading Part 7 (Đoạn kép & suy luận)"
-    ]
+    weak_areas = None
+    if profile and profile.weak_areas:
+        try:
+            parsed_wa = json.loads(profile.weak_areas)
+            if isinstance(parsed_wa, list):
+                weak_areas = parsed_wa
+        except (ValueError, TypeError):
+            weak_areas = None
+    if weak_areas is None:
+        # Derive weak areas from the user's own attempts. Do not show a
+        # fabricated recommendation when there is no evidence yet.
+        weak_areas = derive_weak_areas(q_attempts)
 
-    strengths = json.loads(profile.strengths) if profile and profile.strengths else [
-        "Listening Part 1 (Mô tả tranh trực quan)",
-        "Reading Part 5 (Nhận diện thì cơ bản)"
-    ]
+    strengths = []
+    if profile and profile.strengths:
+        try:
+            parsed_st = json.loads(profile.strengths)
+            if isinstance(parsed_st, list):
+                strengths = parsed_st
+        except (ValueError, TypeError):
+            strengths = []
 
     # Real flashcards due
     flashcards_due = db.query(models.UserFlashcard).filter(
         models.UserFlashcard.user_id == user.id,
-        models.UserFlashcard.next_review_at <= datetime.utcnow()
+        models.UserFlashcard.repetitions > 0,
+        models.UserFlashcard.next_review_at <= utc_now()
     ).count()
 
     overall_acc = round((correct_attempts / total_attempts) * 100, 1) if total_attempts > 0 else 0.0
+
+    raw_name = re.sub(r"\(.*?\)", "", user.full_name or "").strip()
+    short_name = raw_name.split()[-1] if raw_name else "bạn"
+
+    study_heatmap = calculate_study_heatmap(user.id, db, weeks=12, active_dates=active_dates)
 
     return {
         "user": {
@@ -96,7 +144,7 @@ def get_dashboard_overview(
             "avatar_url": user.avatar_url,
             "role": user.role
         },
-        "greeting": f"Chào {user.full_name.split()[-1] if user.full_name else 'bạn'} 👋",
+        "greeting": f"Chào {short_name} 👋",
         "subtitle": "Hôm nay bạn muốn học gì?",
         "current_goal": {
             "current_score": current_score,
@@ -113,8 +161,10 @@ def get_dashboard_overview(
         },
         "streak": {
             "days": streak_info["streak_days"],
+            "longest_streak": streak_info["longest_streak"],
             "active_today": streak_info["active_today"]
         },
+        "study_heatmap": study_heatmap,
         "skill_overview": skill_overview,
         "weak_areas": weak_areas,
         "strengths": strengths,
@@ -125,3 +175,4 @@ def get_dashboard_overview(
             "study_hours": total_study_hours
         }
     }
+

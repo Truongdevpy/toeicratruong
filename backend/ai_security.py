@@ -14,13 +14,15 @@ INJECTION_PATTERNS = [
 ]
 
 DANGEROUS_OUTPUT_PATTERNS = [
-    r"(?i)<\s*script[^>]*>.*?<\s*/\s*script\s*>",
+    r"(?is)<\s*script[^>]*>.*?<\s*/\s*script\s*>",
+    r"(?is)<\s*svg[^>]*>.*?<\s*/\s*svg\s*>",
+    r"(?i)<\s*svg[^>]*>",
     r"(?i)javascript\s*:",
+    r"(?i)vbscript\s*:",
     r"(?i)data\s*:\s*text/html",
     r"(?i)<\s*iframe[^>]*>",
     r"(?i)<\s*object[^>]*>",
     r"(?i)<\s*embed[^>]*>",
-    r"(?i)on\w+\s*=",  # e.g., onerror=, onload=, onclick=
 ]
 
 class QuizOptionModel(BaseModel):
@@ -95,9 +97,15 @@ def validate_ai_output(content: str) -> str:
         return ""
 
     validated = content
-    # Remove dangerous executable tags and event handlers
+    # Remove dangerous executable tags and URL schemes
     for pat in DANGEROUS_OUTPUT_PATTERNS:
         validated = re.sub(pat, "", validated)
+    # Strip inline event handlers only inside HTML tags so normal prose is never corrupted
+    validated = re.sub(
+        r"<[^>]+>",
+        lambda m: re.sub(r'''(?i)\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)''', "", m.group(0)),
+        validated,
+    )
 
     return validated
 

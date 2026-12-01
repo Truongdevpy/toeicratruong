@@ -1,11 +1,47 @@
 // -*- coding: utf-8 -*-
 import { getAuthToken } from './api';
+import { ApiRequestError, requestApi } from './apiRequest';
+import { backendUrl } from './backendUrl';
 
 export interface CommunityMessage {
   id: number;
   sender_id: number;
   sender_name: string;
   sender_avatar?: string;
+  is_admin?: boolean;
+  sender_role?: string;
+  reply_to?: { sender_name: string; content: string } | null;
+  reactions?: { emoji: string; count: number; mine: boolean }[];
+  reaction_update?: boolean;
+  content: string;
+  created_at: string;
+  created_at_raw?: string;
+  is_mine?: boolean;
+}
+
+export interface StudyGroupItem {
+  id: number;
+  name: string;
+  description: string;
+  target_score: string;
+  members: string;
+  members_count: number;
+  active: string;
+  active_online: number;
+  schedule_info: string;
+  creator_id?: number;
+  is_joined?: boolean;
+  created_at: string;
+}
+
+export interface GroupChatMessage {
+  id: number;
+  group_id: number;
+  sender_id: number | null;
+  sender_name: string;
+  sender_avatar?: string;
+  is_admin?: boolean;
+  sender_role?: string;
   reply_to?: { sender_name: string; content: string } | null;
   content: string;
   created_at: string;
@@ -17,7 +53,7 @@ export interface ChatUser {
   id: number;
   full_name: string;
   avatar_url: string;
-  target_score: number;
+  target_score?: number;
   current_score?: number;
   role?: string;
   is_online: boolean;
@@ -93,6 +129,7 @@ class ChatService {
   private readListeners: Set<ReadCallback> = new Set();
   private onlineCountListeners: Set<OnlineCountCallback> = new Set();
   private communityListeners: Set<(msg: CommunityMessage) => void> = new Set();
+  private groupMessageListeners: Map<number, Set<(msg: GroupChatMessage) => void>> = new Map();
   private token: string | null = null;
 
   init(token?: string | null) {
@@ -101,9 +138,45 @@ class ChatService {
   }
 
   setToken(token: string | null) {
-    this.token = token || getAuthToken();
-    if (this.socket && this.socket.readyState === WebSocket.OPEN && this.token) {
+    if (!token) {
+      this.disconnect();
+      return;
+    }
+    this.token = token;
+    if (this.socket && this.socket.readyState === WebSocket.OPEN) {
       this.socket.send(JSON.stringify({ type: 'authenticate', token: this.token }));
+    }
+  }
+
+  reconnectForSession() {
+    const hasSubscribers = this.messageListeners.size || this.typingListeners.size || this.readListeners.size
+      || this.onlineCountListeners.size || this.communityListeners.size
+      || [...this.groupMessageListeners.values()].some(listeners => listeners.size);
+    this.disconnect();
+    if (hasSubscribers) this.connectWebSocket();
+  }
+
+  disconnect() {
+    this.token = null;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.pingInterval) {
+      clearInterval(this.pingInterval);
+      this.pingInterval = null;
+    }
+    if (this.socket) {
+      this.socket.onopen = null;
+      this.socket.onmessage = null;
+      this.socket.onclose = null;
+      this.socket.onerror = null;
+      const openState = typeof WebSocket !== 'undefined' && typeof WebSocket.OPEN === 'number' ? WebSocket.OPEN : 1;
+      const connectingState = typeof WebSocket !== 'undefined' && typeof WebSocket.CONNECTING === 'number' ? WebSocket.CONNECTING : 0;
+      if (this.socket.readyState === openState || this.socket.readyState === connectingState) {
+        this.socket.close();
+      }
+      this.socket = null;
     }
   }
 
@@ -123,21 +196,35 @@ class ChatService {
     return headers;
   }
 
+  private async requestJson<T>(url: string, options: RequestInit, fallbackError: string): Promise<T> {
+    try {
+      return await requestApi<T>(url.replace(/^\/api/, ''), {
+        ...options,
+        credentials: 'include',
+        headers: { ...this.getAuthHeaders(), ...(options.headers as Record<string, string> | undefined) },
+      });
+    } catch (error) {
+      if (error instanceof ApiRequestError && error.status >= 400 && error.status < 500 && !error.data) {
+        throw new ApiRequestError(fallbackError, error.status);
+      }
+      throw error;
+    }
+  }
+
   private connectWebSocket() {
     if (this.socket && (this.socket.readyState === WebSocket.OPEN || this.socket.readyState === WebSocket.CONNECTING)) {
       return;
     }
 
     try {
-      const isHttps = window.location.protocol === 'https:';
-      const wsProtocol = isHttps ? 'wss:' : 'ws:';
-      const host = window.location.host;
-      const t = this.getToken();
-      const wsUrl = `${wsProtocol}//${host}/api/chat/ws${t ? `?token=${encodeURIComponent(t)}` : ''}`;
+      const wsUrl = new URL(backendUrl('/api/chat/ws'), window.location.origin);
+      wsUrl.protocol = wsUrl.protocol === 'https:' ? 'wss:' : 'ws:';
+      const socket = new WebSocket(wsUrl.toString());
+      this.socket = socket;
 
-      this.socket = new WebSocket(wsUrl);
-
-      this.socket.onopen = () => {
+      socket.onopen = () => {
+        const token = this.getToken();
+        if (token) socket.send(JSON.stringify({ type: 'authenticate', token }));
         if (this.pingInterval) clearInterval(this.pingInterval);
         this.pingInterval = setInterval(() => {
           if (this.socket && this.socket.readyState === WebSocket.OPEN) {
@@ -149,8 +236,15 @@ class ChatService {
       this.socket.onmessage = (event) => {
         try {
           const data = JSON.parse(event.data);
-          if (data.type === 'community_message' && data.message) {
+          if (data.type === 'community_reaction') {
+            this.communityListeners.forEach((cb) => cb({ id: data.message_id, sender_id: 0, sender_name: '', content: '', created_at: '', reaction_update: true }));
+          } else if (data.type === 'community_message' && data.message) {
             this.communityListeners.forEach((cb) => cb(data.message));
+          } else if (data.type === 'group_message' && data.message && typeof data.group_id === 'number') {
+            const listeners = this.groupMessageListeners.get(data.group_id);
+            if (listeners) {
+              listeners.forEach((cb) => cb(data.message));
+            }
           } else if (data.type === 'new_message' && data.message) {
             this.messageListeners.forEach((cb) => cb(data.message));
           } else if (data.type === 'typing') {
@@ -217,15 +311,53 @@ class ChatService {
     return this.onOnlineCount(cb);
   }
 
+  onGroupMessage(groupId: number, cb: (msg: GroupChatMessage) => void) {
+    this.connectWebSocket();
+    if (!this.groupMessageListeners.has(groupId)) {
+      this.groupMessageListeners.set(groupId, new Set());
+    }
+    this.groupMessageListeners.get(groupId)!.add(cb);
+    return () => {
+      this.groupMessageListeners.get(groupId)?.delete(cb);
+    };
+  }
+
+  // -----------------------------------------------------------------
+  // Study Groups & Group Chat
+  // -----------------------------------------------------------------
+  async getStudyGroups(): Promise<{ total: number; groups: StudyGroupItem[] }> {
+    return this.requestJson('/api/community/groups', {}, 'Không thể tải danh sách nhóm học');
+  }
+
+  async joinStudyGroup(groupId: number): Promise<{ status: string; message: string; new_members_count: number; is_joined: boolean }> {
+    return this.requestJson(`/api/community/groups/${groupId}/join`, { method: 'POST' }, 'Không thể tham gia nhóm học');
+  }
+
+  async leaveStudyGroup(groupId: number): Promise<{ status: string; message: string; new_members_count: number; is_joined: boolean }> {
+    return this.requestJson(`/api/community/groups/${groupId}/leave`, { method: 'POST' }, 'Không thể rời nhóm học');
+  }
+
+  async getGroupMessages(groupId: number): Promise<{ group: StudyGroupItem; total: number; messages: GroupChatMessage[] }> {
+    return this.requestJson(`/api/chat/groups/${groupId}/messages`, {}, 'Không thể tải tin nhắn nhóm');
+  }
+
+  async sendGroupMessage(
+    groupId: number,
+    content: string,
+    replyTo?: { sender_name: string; content: string } | null
+  ): Promise<GroupChatMessage> {
+    return this.requestJson(
+      `/api/chat/groups/${groupId}/messages`,
+      { method: 'POST', body: JSON.stringify({ content, reply_to: replyTo }) },
+      'Không thể gửi tin nhắn vào nhóm'
+    );
+  }
+
   // -----------------------------------------------------------------
   // Community Public Chat
   // -----------------------------------------------------------------
   async getCommunityMessages(): Promise<{ total: number; messages: CommunityMessage[] }> {
-    const res = await fetch('/api/chat/community/messages', {
-      headers: this.getAuthHeaders()
-    });
-    if (!res.ok) throw new Error('Không thể tải tin nhắn cộng đồng');
-    return res.json();
+    return this.requestJson('/api/chat/community/messages', {}, 'Không thể tải tin nhắn cộng đồng');
   }
 
   async sendCommunityMessage(
@@ -234,117 +366,101 @@ class ChatService {
     senderName?: string,
     senderAvatar?: string
   ): Promise<CommunityMessage> {
-    const res = await fetch('/api/chat/community/messages', {
-      method: 'POST',
-      headers: this.getAuthHeaders(),
-      body: JSON.stringify({
-        content,
-        reply_to: replyTo,
-        sender_name: senderName,
-        sender_avatar: senderAvatar
-      })
-    });
-    if (!res.ok) throw new Error('Không thể gửi tin nhắn');
-    return res.json();
+    return this.requestJson(
+      '/api/chat/community/messages',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          content,
+          reply_to: replyTo,
+          sender_name: senderName,
+          sender_avatar: senderAvatar
+        })
+      },
+      'Không thể gửi tin nhắn'
+    );
+  }
+
+  async reactCommunityMessage(
+    messageId: number,
+    emoji: string | null
+  ): Promise<{ reactions: { emoji: string; count: number; mine: boolean }[] }> {
+    return this.requestJson(
+      `/api/chat/community/messages/${messageId}/reaction`,
+      { method: 'PUT', body: JSON.stringify({ emoji }) },
+      'Không thể thả cảm xúc'
+    );
   }
 
   // -----------------------------------------------------------------
   // Friendship & Friend Requests
   // -----------------------------------------------------------------
   async getFriends(): Promise<FriendsResponse> {
-    const res = await fetch('/api/chat/friends', {
-      headers: this.getAuthHeaders()
-    });
-    if (!res.ok) throw new Error('Không thể tải danh sách bạn bè');
-    return res.json();
+    return this.requestJson('/api/chat/friends', {}, 'Không thể tải danh sách bạn bè');
   }
 
   async sendFriendRequest(friendId: number): Promise<{ status: string; message: string }> {
-    const res = await fetch('/api/chat/friends/request', {
-      method: 'POST',
-      headers: this.getAuthHeaders(),
-      body: JSON.stringify({ friend_id: friendId })
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.detail || 'Không thể gửi lời mời kết bạn');
-    }
-    return res.json();
+    return this.requestJson(
+      '/api/chat/friends/request',
+      { method: 'POST', body: JSON.stringify({ friend_id: friendId }) },
+      'Không thể gửi lời mời kết bạn'
+    );
   }
 
   async respondFriendRequest(requestId: number, action: 'accept' | 'reject'): Promise<{ status: string; message: string }> {
-    const res = await fetch('/api/chat/friends/respond', {
-      method: 'POST',
-      headers: this.getAuthHeaders(),
-      body: JSON.stringify({ request_id: requestId, action })
-    });
-    if (!res.ok) throw new Error('Không thể phản hồi lời mời kết bạn');
-    return res.json();
+    return this.requestJson(
+      '/api/chat/friends/respond',
+      { method: 'POST', body: JSON.stringify({ request_id: requestId, action }) },
+      'Không thể phản hồi lời mời kết bạn'
+    );
   }
 
   async getFriendshipStatus(targetId: number): Promise<{ status: 'none' | 'pending_sent' | 'pending_received' | 'friends'; request_id?: number }> {
-    const res = await fetch(`/api/chat/friends/status/${targetId}`, {
-      headers: this.getAuthHeaders()
-    });
-    if (!res.ok) return { status: 'none' };
-    return res.json();
+    try {
+      return await this.requestJson(`/api/chat/friends/status/${targetId}`, {}, 'Không thể kiểm tra trạng thái kết bạn');
+    } catch {
+      return { status: 'none' };
+    }
   }
 
   async removeFriend(friendId: number): Promise<{ status: string; message: string }> {
-    const res = await fetch('/api/chat/friends/remove', {
-      method: 'POST',
-      headers: this.getAuthHeaders(),
-      body: JSON.stringify({ friend_id: friendId })
-    });
-    if (!res.ok) throw new Error('Không thể hủy kết bạn');
-    return res.json();
+    return this.requestJson(
+      '/api/chat/friends/remove',
+      { method: 'POST', body: JSON.stringify({ friend_id: friendId }) },
+      'Không thể hủy kết bạn'
+    );
   }
 
   // -----------------------------------------------------------------
   // 1-on-1 Direct Conversations
   // -----------------------------------------------------------------
   async getOnlineUsers(): Promise<{ total_online: number; display_text: string; users: ChatUser[] }> {
-    const res = await fetch('/api/chat/online-users', {
-      headers: this.getAuthHeaders()
-    });
-    if (!res.ok) throw new Error('Không thể tải danh sách người dùng online');
-    return res.json();
+    return this.requestJson('/api/chat/online-users', {}, 'Không thể tải danh sách người dùng online');
   }
 
   async getConversations(): Promise<{ conversations: ConversationThread[]; total_unread: number }> {
-    const res = await fetch('/api/chat/conversations', {
-      headers: this.getAuthHeaders()
-    });
-    if (!res.ok) throw new Error('Không thể tải tin nhắn');
-    return res.json();
+    return this.requestJson('/api/chat/conversations', {}, 'Không thể tải tin nhắn');
   }
 
   async getMessages(otherUserId: number): Promise<{ other_user: ChatUser; messages: ChatMessage[] }> {
-    const res = await fetch(`/api/chat/conversations/${otherUserId}/messages`, {
-      headers: this.getAuthHeaders()
-    });
-    if (!res.ok) throw new Error('Không thể tải nội dung tin nhắn');
-    return res.json();
+    return this.requestJson(`/api/chat/conversations/${otherUserId}/messages`, {}, 'Không thể tải nội dung tin nhắn');
   }
 
   async sendMessage(otherUserId: number, content: string): Promise<ChatMessage> {
-    const res = await fetch(`/api/chat/conversations/${otherUserId}/send`, {
-      method: 'POST',
-      headers: this.getAuthHeaders(),
-      body: JSON.stringify({ content })
-    });
-    if (!res.ok) throw new Error('Không thể gửi tin nhắn');
-    return res.json();
+    return this.requestJson(
+      `/api/chat/conversations/${otherUserId}/send`,
+      { method: 'POST', body: JSON.stringify({ content }) },
+      'Không thể gửi tin nhắn'
+    );
   }
 
   async markAsRead(senderId: number): Promise<void> {
-    await fetch('/api/chat/read', {
-      method: 'POST',
-      headers: this.getAuthHeaders(),
-      body: JSON.stringify({ sender_id: senderId })
-    });
+    try {
+      await this.requestJson('/api/chat/read', { method: 'POST', body: JSON.stringify({ sender_id: senderId }) }, 'Không thể đánh dấu đã đọc');
+    } catch {
+      // non-fatal read receipt failure
+    }
   }
-
   sendTyping(recipientId: number, isTyping: boolean) {
     if (this.socket && this.socket.readyState === WebSocket.OPEN) {
       this.socket.send(
